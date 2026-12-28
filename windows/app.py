@@ -18,6 +18,7 @@ import win32con
 import win32gui
 
 import capture
+import evidence
 from profiles import Profile
 from samples import HOME, Samples
 from vision import Detector, VENDOR, has_board_evidence
@@ -72,9 +73,13 @@ class Engine:
             raise ValueError("无效引擎指令")
         if not self.proc or self.proc.poll() is not None:
             raise ValueError("引擎已停止")
-        if cmd.startswith("setoption ") and not re.fullmatch(
-                r"setoption name (Threads|Hash|MultiPV) value [0-9]{1,3}", cmd):
-            raise ValueError("无效引擎设置")
+        if cmd == "setoption" or cmd.startswith("setoption "):
+            # 与双棋工作台的数值范围一致。Windows WebView2 未注入机器内存时，
+            # 界面允许 1 至 2048 MB 的置换表；按选项限值校验，不能按三位数截断。
+            limits = {"Threads": 64, "Hash": 2048, "MultiPV": 16}
+            option = re.fullmatch(r"setoption name (Threads|Hash|MultiPV) value ([0-9]{1,4})", cmd)
+            if not option or not 1 <= int(option[2]) <= limits[option[1]]:
+                raise ValueError("无效引擎设置")
         wire = self.profile.command(cmd)
         if not wire:
             return
@@ -108,7 +113,7 @@ class Host:
     def change(self, target=None, image=None, label=""):
         self.version += 1
         self.source_id += 1
-        self.moves.reset()
+        self.moves.reset_all()
         self.target, self.latest = target, image
         self.paused, self.rect = False, ()
         self.recent.clear()
@@ -129,6 +134,7 @@ class Host:
     def loop(self):
         previous = None
         burst_until = 0
+        lost = None
         while not self.closed.is_set():
             # Sample more often during moves to catch short-lived reveals.
             interval = .06 if time.monotonic() < burst_until else 1 / self.hz
@@ -140,6 +146,7 @@ class Host:
             if self.paused or self.closed.is_set() or not (target or self.latest):
                 continue
             try:
+                started = time.monotonic()
                 image = capture.grab(target) if target else self.latest
                 if version != self.version:
                     continue
@@ -160,22 +167,93 @@ class Host:
                                        min(image.height, oy+round(y+1.08*h))))
                     frame["sampleID"] = secrets.token_hex(10)
                     self.recent.append((frame, crop))
+                lost = None
+                if target:
+                    self.moves.observe(target, frame, image, started)
+                    if self.moves.series.clear_on(image, started):
+                        frame["seriesClear"] = True
+                if version != self.version or self.paused:
+                    continue
                 self.sequence += 1
-                frame.update(session=self.source_id, sequence=self.sequence)
+                frame.update(session=self.source_id, sequence=self.sequence,
+                             age=round((time.monotonic()-started)*1000))
                 self.emit("onScanBoxes", frame)
             except Exception as error:
-                if version == self.version:
-                    self.emit("onScanStatus", dict(state="warning", message=str(error)))
+                if version == self.version and lost != version:
+                    lost = version
+                    # 原窗口最小化或短暂无图时保留开关；原进程或句柄失效则撤销授权。
+                    if target and not capture.same_window(target):
+                        self.change()
+                    self.emit("onScanStatus", dict(state="warning", session=self.source_id, message=str(error)))
+
+    def rounds(self, op, data):
+        series = self.moves.series
+        if op == "seriesStop":
+            if not data.get("key") or series.key == data["key"]:
+                series.reset()
+            return True
+        if op == "seriesForget":
+            series.reference = series.shot = None
+            return True
+        target = self.target
+        if not target or data.get("session") != self.source_id:
+            raise ValueError("窗口已切换，请重新选择")
+        if op == "seriesShot":
+            image = capture.grab(target)
+            if data["session"] != self.source_id:
+                raise ValueError("窗口已切换")
+            series.shot, series.reference = image, secrets.token_hex(16)
+            return dict(image=evidence.url(image), key=series.reference)
+        if op in ("seriesMark", "seriesPreview"):
+            shot = series.shot
+            if not shot or series.reference != data["key"]:
+                raise ValueError("请重新截图")
+            if op == "seriesMark":
+                return evidence.mark(shot, data)
+            result = []
+            for step in data["steps"][:6]:
+                pos = evidence.locate(shot, evidence.decode_button(step))
+                result.append(dict(found=True, x=pos[0], y=pos[1]) if pos else dict(found=False))
+            return result
+        if self.paused or not self.moves.ready:
+            raise ValueError("请恢复跟随并检查 Ctrl+Alt+. 急停键")
+        if op == "seriesArm":
+            capture.size(target)
+            return series.arm(target, data, capture.method(data.get("method", "window")))
+        series.verify(target, data)
+        if op == "seriesNext":
+            return series.advance()
+        if op == "seriesCheck":
+            if series.route == "mouse" and win32gui.GetForegroundWindow() != target[0]:
+                series.pending = None
+                return dict(state="front")
+            try:
+                return series.check(target, data, capture.grab, self.moves, capture.click)
+            except (ValueError, win32gui.error, OSError):
+                series.verify(self.target, data)
+                series.pending = None
+                return dict(state="suspended")
+        raise ValueError("未知续盘操作")
 
     def close(self):
         self.closed.set()
-        self.moves.reset()
+        self.moves.reset_all()
         self.wake.set()
         self.engine.stop()
 
     def request(self, op, data):
         if self.closed.is_set():
             raise ValueError("程序已退出")
+        if op.startswith("series"):
+            return self.rounds(op, data)
+        if op == "changeInput":
+            return self.moves.change_input(self.target, data)
+        if op == "returnToSource":
+            if not self.target or self.source_id != data.get("session"):
+                raise ValueError("原窗口已切换")
+            capture.size(self.target)
+            win32gui.SetForegroundWindow(self.target[0])
+            return True
         if op == "start":
             self.engine.start(data["model"], data["variant"], data["session"])
         elif op in ("send", "stop") and (not self.engine.profile or data.get("session") != self.engine.profile.session):
@@ -207,7 +285,7 @@ class Host:
         elif op == "reader":
             self.hz = min(20, max(1, float(data["hz"])))
             if self.skin != data["skin"]:
-                self.moves.reset()
+                self.moves.reset_all()
                 self.version += 1
                 self.skin = data["skin"]
                 self.wake.set()
@@ -230,7 +308,7 @@ class Host:
                     form.Bounds = self.previous_bounds
             form.BeginInvoke(Action(resize))
         elif op == "pick":
-            self.moves.reset()
+            self.moves.reset_all()
             self.choices = capture.targets()
             return [dict(id=key, title=win32gui.GetWindowText(value[0]))
                     for key, value in self.choices.items()]
@@ -257,7 +335,12 @@ class Host:
             self.change()
         elif op in ("pause", "region", "retry"):
             if op != "retry":
-                self.moves.reset()
+                if (op == "pause" and data.get("temporary") and self.moves.key
+                        and data.get("session") == self.source_id):
+                    self.moves.hold()
+                    self.moves.series.reset()
+                else:
+                    self.moves.reset_all()
                 self.version += 1
                 self.paused = op == "pause" and data["value"]
                 if op == "region":
@@ -290,9 +373,11 @@ class Host:
         elif op == "arm":
             if self.paused:
                 raise ValueError("跟随已暂停")
-            return self.moves.arm(self.target, data["side"])
+            if data.get("sourceSession", self.source_id) != self.source_id:
+                raise ValueError("原窗口已切换")
+            return self.moves.arm(self.target, data["side"], data.get("method", "window"))
         elif op == "disarm":
-            self.moves.reset()
+            self.moves.reset_all()
         elif op in ("holdMove", "resumeMove"):
             return self.moves.round(self.target, data, op == "resumeMove")
         elif op == "recheck":
@@ -300,14 +385,16 @@ class Host:
             self.moves.verify_key(target, data)
             if self.moves.posted and self.moves.posted == data["fen"]:
                 return dict(sent=True)
-            if win32gui.GetForegroundWindow() != target[0]:
-                return dict(retry=True, waiting=True, reason="等待原投屏回到前台")
+            if not self.moves.available(target):
+                self.moves.blocked = True
+                return dict(retry=True, waiting=True, block="window", reason="等待目标窗口恢复")
             if self.moves.held or self.moves.fen != data["fen"] or self.moves.best != data["move"]:
                 return dict(retry=True, rebind=True, reason="引擎着法已过期")
             try:
                 self.moves.check(target, data)
                 started = time.monotonic()
-                frame = self.scan(capture.grab(target), self.rect)
+                image = capture.grab(target)
+                frame = self.scan(image, self.rect)
                 self.moves.check(self.target, data)
             except (ValueError, win32gui.error):
                 self.moves.verify_key(self.target, data)
@@ -315,10 +402,12 @@ class Host:
             if epoch != self.moves.epoch or frame.get("error"):
                 return dict(retry=True, reason="等待清晰的新棋盘")
             ticket = secrets.token_hex(16)
-            self.moves.proof = (ticket, started, frame, epoch)
+            self.moves.proof = (ticket, started, frame, epoch, evidence.tiles(image, frame))
             return dict(frame=frame, ticket=ticket)
         elif op == "play":
             return self.moves.play(self.target, data)
+        elif op in ("reviewHand", "landHand", "closeHand"):
+            return self.moves.recover(op, self.target, data, lambda image: self.scan(image, self.rect))
         else:
             raise ValueError("未知操作")
         return True

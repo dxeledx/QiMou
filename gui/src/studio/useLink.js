@@ -7,11 +7,11 @@ import {
   onMounted,
   onUnmounted,
 } from 'vue'
-import { native, windows } from '../native'
+import { native } from '../native'
 import { decode } from '../vision.js'
 import { timePlan } from './thinking.js'
 import { clampInteger } from './hardware.js'
-import { useSeries } from './useSeries.js'
+import { useSeries, blocksInput } from './useSeries.js'
 import { useWindowPlay } from '../useWindowPlay.js'
 import {
   toFen,
@@ -57,8 +57,8 @@ export function useLink({
 }) {
   const ui = reactive({
     mode: '',
-    route: windows ? 'mouse' : 'window',
-    device: '',
+    route: 'window',
+    roundRoute: 'window',
     session: null,
     paused: false,
     label: '',
@@ -121,6 +121,7 @@ export function useLink({
     bestMove: computed(() => e.delivery?.move || ''),
     ticket: toRef(e, 'delivery'),
     invalidate: engine.renew,
+    reconnect: () => engine.wake(variant.value, true),
     claim(item) {
       if (
         e.task !== item.task ||
@@ -139,6 +140,19 @@ export function useLink({
     isPondering: computed(() => ['forecast', 'scout'].includes(e.role)),
   }
   let series
+  const brief = computed(() => {
+    if (ui.mode !== 'live') return ui.message
+    if (ui.paused) return '已暂停'
+    if (series?.state.triggered || (gameResult.value && ui.locked))
+      return '等待新局'
+    if (ui.phase === 'lost') return '等待目标窗口恢复'
+    if (ui.phase === 'covered') return '等待棋盘显示'
+    if (!ui.locked) return ui.unclear >= 5 ? '请检查棋盘范围' : '定位棋盘'
+    if (!ui.known || ui.estimated) return '请选择行棋方'
+    if (ui.pending) return '棋盘已变化'
+    if (ui.unclear >= 5) return '等待清晰画面'
+    return '跟随中'
+  })
   const actionable = computed(
     () =>
       ui.locked &&
@@ -152,12 +166,13 @@ export function useLink({
       !ui.pending &&
       !series?.state.checkingButton &&
       !series?.state.triggered &&
-      !s.modal,
+      !blocksInput(s.modal),
   )
   const control = useWindowPlay({
     native,
     record: event,
     trace,
+    sourceSession: () => ui.session,
     identity: () => [ui.session, s.doc.id, s.doc.cursor].join('/'),
     revalidate: (picture, fresh) => {
       if (!prefs.autoPool || variant.value !== 'jieqi' || !picture?.tray)
@@ -186,12 +201,12 @@ export function useLink({
     gap: () => prefs.gap,
     stable: actionable,
     resilient: true,
-    macRecovery: !windows,
+    boundedRecovery: true,
     allowLanding: () =>
       ui.mode === 'live' &&
       ui.known &&
       !ui.estimated &&
-      !s.modal &&
+      !blocksInput(s.modal) &&
       !ui.paused &&
       !ui.crop &&
       !ui.pending &&
@@ -200,7 +215,6 @@ export function useLink({
     checkingButton: () =>
       !!(series?.state.checkingButton || series?.state.triggered),
     route: () => ui.route,
-    device: () => ui.device,
   })
   series = useSeries({
     s,
@@ -316,7 +330,7 @@ export function useLink({
       return
     }
     // 与画面刷新分开计时，静止也可重新取帧。长时间遮挡只低频检查，用户停止或换窗立即撤销。
-    if (!windows && control.expectedMove()) {
+    if (control.expectedMove()) {
       // 本手回读已拥有独立的有限取帧计划，识别器和巡检器不再叠加主动刷新。
       if (control.waitingForChange.value) ui.message = '保留局面，等待实际走子'
       return
@@ -589,7 +603,6 @@ export function useLink({
       return
     // 同一采集序号的缓存重放不能自证稳定，也不能解除一次断流。单张图片仍按只读路径处理。
     if (
-      !windows &&
       ui.mode === 'live' &&
       frame.sequence != null &&
       ui.latestSeq &&
@@ -605,7 +618,6 @@ export function useLink({
     ui.geometry = frame.geometry || 0
     ui.age = Math.max(0, +frame.age || 0)
     if (
-      !windows &&
       frame.cached &&
       ui.mode === 'live' &&
       (!ui.locked || ui.phase !== 'locked' || ui.blockedSeq !== null)
@@ -614,6 +626,8 @@ export function useLink({
       if (!recheck) pending('等待独立新帧', frame)
       return
     }
+    if (!frame.cached && frame.selectedHand)
+      control.observeSelection(frame.selectedHand)
     ui.latestSeq = frame.sequence || 0
     ui.blockedSeq = null
     // 选中棋子可能使这一帧处于抬起状态。允许重新发起独立的选中核验，
@@ -677,7 +691,7 @@ export function useLink({
     const result = follower.observe(v, {
       variant: variant.value,
       sequence: frame.sequence,
-      requireNew: !windows && ui.mode === 'live',
+      requireNew: ui.mode === 'live',
       photo: ui.mode === 'image',
       preferredTurn: ui.preferredTurn,
       expected: control.expectedForFollow(),
@@ -750,8 +764,16 @@ export function useLink({
         if (!control.expectedMove()) refresh()
       }
     }
-    if (!windows && !frame.cached && ui.mode === 'live' && actionable.value) {
+    if (!frame.cached && ui.mode === 'live' && actionable.value) {
       control.wake(geometryChanged || signalRestored ? 'ready' : 'frame')
+      if (
+        !v.uncertain &&
+        !v.lifted &&
+        !v.manualReview &&
+        !v.review &&
+        result.kind === 'same'
+      )
+        control.observeCleanFrame(frame.sequence, ui.age)
     }
   }
   function resetState() {
@@ -787,6 +809,20 @@ export function useLink({
     lastSaved = ''
   }
   function onStatus(info) {
+    // 共享会话号由宿主单调递增。旧流晚到的关闭/告警不影响新连接，
+    // 同一会话重复宣告在线也不等于切换窗口，恢复仍须等新的实际采集帧。
+    if (
+      Number.isSafeInteger(info.session) &&
+      Number.isSafeInteger(ui.session)
+    ) {
+      if (info.session < ui.session) return
+      if (
+        info.session === ui.session &&
+        info.state === 'live' &&
+        ui.mode === 'live'
+      )
+        return
+    }
     if (info.state === 'warning') {
       if (!ui.mode) {
         notify(info.message, true)
@@ -818,8 +854,8 @@ export function useLink({
     resetState()
     ui.profileClock = null
     ui.bindClock = false
-    ui.route = windows ? 'mouse' : 'window'
-    ui.device = ''
+    ui.route = 'window'
+    ui.roundRoute = 'window'
     series.stop()
     ui.mode = info.state === 'off' ? '' : info.state
     ui.session = info.session
@@ -910,9 +946,10 @@ export function useLink({
         if (s.editing || s.pending || s.review || s.training)
           return notify('请先完成编辑、翻子或复盘')
         control.off()
+        series.stop()
         await syncReader()
       }
-      if (windows && op === 'pick') {
+      if (op === 'pick') {
         ui.choices = await native('pick')
         if (!ui.choices.length) notify('没有可选窗口，请先打开游戏或投屏')
         return
@@ -941,7 +978,6 @@ export function useLink({
     dialogSession = ui.session
     clearWait()
     keepControl =
-      !windows &&
       type === 'series' &&
       control.armed.value &&
       !control.posting() &&
@@ -1132,7 +1168,7 @@ export function useLink({
       ui.mode !== 'live' ||
       ui.paused ||
       ui.crop ||
-      s.modal ||
+      blocksInput(s.modal) ||
       control.posting() ||
       series.state.checkingButton
     )
@@ -1144,7 +1180,7 @@ export function useLink({
     )
       return
     if (!actionable.value || series.state.triggered) {
-      if (!windows && (control.expectedMove() || ui.phase === 'lost')) return
+      if (control.expectedMove() || ui.phase === 'lost') return
       const context = [
         ui.session,
         ui.geometry,
@@ -1159,7 +1195,7 @@ export function useLink({
       const now = performance.now()
       if (
         !recheck &&
-        (windows || probes < 2) &&
+        probes < 2 &&
         now - lastProbe > (control.armed.value ? 1050 : 2500) &&
         (['soft', 'settling', 'covered', 'lost', 'searching'].includes(
           ui.phase,
@@ -1212,28 +1248,7 @@ export function useLink({
     series,
     state,
     actionable,
-    submitOnce: () => {
-      if (
-        windows ||
-        !actionable.value ||
-        control.armed.value ||
-        control.arming.value ||
-        series.state.armed ||
-        e.role !== 'read' ||
-        e.phase !== 'ready' ||
-        !e.best ||
-        e.fen !== toFen(pos.value) ||
-        turn.value !== control.side.value
-      )
-        return notify('请先收束我方实盘分析，关闭其他自动操作')
-      const item = { task: e.task, move: e.best, fen: e.fen }
-      if (
-        window.confirm(
-          '仅向已选窗口提交 ' + item.move + ' 这一手？回读后将自动关闭。',
-        )
-      )
-        control.toggle(item)
-    },
+    brief,
     syncReader,
     switchVariant,
     follow: (id) =>

@@ -1,6 +1,6 @@
 import { scoreFor, labelScore } from '../scoreView.js'
 import { computed, reactive, watch, onMounted, onUnmounted } from 'vue'
-import { native, windows } from '../native'
+import { native } from '../native'
 import {
   initial,
   toFen,
@@ -89,8 +89,6 @@ import { logicalThreads, numericSettings } from './hardware.js'
 
 import { lessons } from './lessons.js'
 import { useLink } from './useLink.js'
-import { useLab } from './useLab.js'
-import { useSources } from './useSources.js'
 import { libraryV3, chooseOpening } from './opening.js'
 import { useArchive } from './useArchive.js'
 
@@ -129,7 +127,7 @@ export function useStudio() {
       autoCollectGames: true,
       blind: false,
     },
-    ...loadPrefs(windows),
+    ...loadPrefs(true),
   })
   if (!['jieqi', 'xiangqi'].includes(prefs.variant)) prefs.variant = 'jieqi'
   Object.assign(prefs, numericSettings(prefs))
@@ -187,9 +185,7 @@ export function useStudio() {
   const current = computed(() => s.doc.nodes[s.doc.cursor])
   const line = computed(() => lineOf(s.doc))
   const activePos = computed(() => s.editing || s.preview?.p || pos.value)
-  const book = computed(() =>
-    windows ? bookRows(pos.value, s.book) : sources.rows.value,
-  )
+  const book = computed(() => bookRows(pos.value, s.book))
   function commitBanks(next, title) {
     if (!saveValue('books-v3', next)) {
       notify('开局库容量不足，本次写入已取消', true)
@@ -275,7 +271,7 @@ export function useStudio() {
   }
   const engine = createEngine(native, prefs, {
     trace,
-    nativeClock: !windows,
+    nativeClock: false,
     threadLimit: () =>
       s.thermal === 'critical'
         ? 1
@@ -420,7 +416,7 @@ export function useStudio() {
   watch(
     prefs,
     () => {
-      if (!savePrefs(prefs, windows) && !s.prefError) {
+      if (!savePrefs(prefs, true) && !s.prefError) {
         s.prefError = true
         notify('偏好未能写入，当前会话仍可使用', true)
       }
@@ -630,10 +626,7 @@ export function useStudio() {
       return
     if (branch && !manual) return
     if (!force && !prefs.auto && !player && !decision) return
-    const ownOnly =
-      windows || link.control.armed.value
-        ? !prefs.analyzeOpponent
-        : prefs.myOnly
+    const ownOnly = !prefs.analyzeOpponent
     if (!player && !decision && !manual && ownOnly && opponentTurn.value) {
       if (linked && e.phase === 'off') engine.wake(variant.value)
       return
@@ -650,17 +643,8 @@ export function useStudio() {
       !disposed
     if (player && prefs.book) {
       // 只有明确启用用库的本地电脑会等一次磁盘查询。云库、拆棋和外部托管不走此路径。
-      if (!windows && !extra.bookChecked && sources.disk.value) {
-        s.analysisMode = '查询本机棋库'
-        sources.readForPlayer().then(() => {
-          if (ok() && playerAI() && shouldAuto())
-            runSearch(force, { ...extra, bookChecked: true }, manual)
-        })
-        return
-      }
-      const chosen = windows
-        ? book.value.find((b) => b.own && b.priority > 0)
-        : chooseOpening(book.value, prefs.bookPolicy)
+
+      const chosen = book.value.find((b) => b.own && b.priority > 0)
       if (chosen) {
         aiTimer = setTimeout(() => {
           if (ok() && playerAI() && shouldAuto()) move(chosen.move, 'book')
@@ -668,34 +652,25 @@ export function useStudio() {
         return
       }
     }
-    const settings = windows
-      ? {
-          mode: prefs.mode,
-          depth: prefs.depth,
-          ms: prefs.ms,
-          pv: player ? 1 : prefs.pv,
-          role: decision ? 'move' : player ? 'ai' : 'read',
-        }
-      : decision
-        ? decisionPlan(p, prefs, s.roundPlan || link.ui.profileClock)
-        : player
-          ? playingPlan(
-              prefs,
-              s.playClock.active ? s.playClock[p.turn] * 1000 : Infinity,
-            )
-          : readPlan(prefs)
-    if (windows && (player || decision) && settings.mode === 'infinite')
+    const settings = {
+      mode: prefs.mode,
+      depth: prefs.depth,
+      ms: prefs.ms,
+      pv: player ? 1 : prefs.pv,
+      role: decision ? 'move' : player ? 'ai' : 'read',
+    }
+    if ((player || decision) && settings.mode === 'infinite')
       settings.mode = 'time'
-    if (windows && settings.mode === 'depth')
+    if (settings.mode === 'depth')
       settings.finishMs = depthLimitMs(prefs, decision)
-    else if (windows && decision) settings.finishMs = +settings.ms + 1000
-    if (windows && player && s.playClock.active)
+    else if (decision) settings.finishMs = +settings.ms + 1000
+    if (player && s.playClock.active)
       settings.ms = Math.min(
         settings.ms,
         Math.max(100, (s.playClock[p.turn] * 1000) / 14),
       )
     Object.assign(settings, extra)
-    if (decision && !windows) settings.hand = sessionKey() + '|' + anchored()
+
     s.analysisFilter = !!extra.only
     s.analysisMode = extra.only
       ? '限定搜索'
@@ -810,18 +785,7 @@ export function useStudio() {
     runSearch(force)
   }
   function predictionAllowed() {
-    return (
-      !windows &&
-      prefs.background &&
-      !s.lowPowerHold &&
-      link.control.armed.value &&
-      !link.control.held.value &&
-      !link.control.once.value &&
-      link.actionable.value &&
-      !result.value &&
-      !link.control.expectedMove() &&
-      shouldAuto()
-    )
+    return false
   }
   function beforeFollow() {
     const answer =
@@ -1009,7 +973,7 @@ export function useStudio() {
       link.control.once.value
     )
       return
-    if (!windows && link.control.armed.value) {
+    if (link.control.armed.value) {
       if (autoHand())
         return notify('本手正在托管，可选择立即出招或关闭自动走棋')
       if (link.control.expectedMove()) return notify('正在等待投屏确认')
@@ -1045,13 +1009,7 @@ export function useStudio() {
       link.control.expectedMove()
     )
       return
-    if (
-      e.role === 'move' &&
-      !windows &&
-      link.control.armed.value &&
-      link.ui.route !== 'window'
-    )
-      link.returnToSource()
+
     engine.finishNow()
   }
   function backgroundChanged() {
@@ -1091,13 +1049,6 @@ export function useStudio() {
   function newDocument(doc, flipped = false, analyse = true) {
     quiesce()
     if (prefs.variant !== doc.variant) {
-      if (!windows) {
-        saveValue('timing:' + prefs.variant, timePlan(prefs))
-        Object.assign(
-          prefs,
-          timePlan(loadValue('timing:' + doc.variant, prefs)),
-        )
-      }
       saveValue('reader:' + prefs.variant, prefs.reader)
       prefs.reader = loadValue('reader:' + doc.variant, 'auto')
     }
@@ -1223,19 +1174,7 @@ export function useStudio() {
       return
     }
     if (s.compact) return
-    if (s.preview && !windows) {
-      const p = s.preview.p
-      if (i === s.selected) {
-        s.selected = -1
-        return
-      }
-      if (side(p.cells[i]) === p.turn) {
-        s.selected = i
-        return
-      }
-      if (s.selected >= 0) study.trialMove(asMove(s.selected, i))
-      return
-    }
+
     if (!playable()) {
       if (s.preview) s.preview = null
       else if (link.ui.mode) notify('跟随中，请先停止连线再编辑本局')
@@ -1649,7 +1588,6 @@ export function useStudio() {
     closeDialog()
   }
   function showVariation(pv, index = 1) {
-    if (!windows) return study.previewMoves(pv, index)
     if (link.ui.mode || s.editing || s.review || s.training) return
     let p = pos.value,
       seq = []
@@ -1812,7 +1750,7 @@ export function useStudio() {
     const n = s.training?.old,
       backup = s.training?.backup
     s.training = null
-    if (!windows) s.tab = 'learn'
+
     if (backup) {
       if (backup.own) s.own = backup.own
       s.doc = backup.doc
@@ -1826,7 +1764,6 @@ export function useStudio() {
   }
   function closeDialog() {
     if (s.modal === 'series') return link.series.close(false)
-    if (s.modal === 'league') lab.pause()
     const was = s.modal
     s.modal = ''
     if (s.batch) {
@@ -1879,7 +1816,7 @@ export function useStudio() {
       s.form = {
         format: 'ICCS',
         docId: s.doc.id,
-        public: !windows,
+        public: false,
         meta: {
           ...metadataOf(s.doc.meta),
           engine: s.doc.meta?.engine || model.value.short,
@@ -1905,7 +1842,7 @@ export function useStudio() {
   }
   function applySettings() {
     Object.assign(s.form, numericSettings(s.form, prefs))
-    if (windows) s.form.gap = Math.max(160, s.form.gap)
+    s.form.gap = Math.max(160, s.form.gap)
     const reader = prefs.reader !== s.form.reader || prefs.hz !== s.form.hz
     const nextModel = selectedModel(variant.value, s.form).id
     const autoChanged = prefs.auto !== s.form.auto
@@ -1918,16 +1855,12 @@ export function useStudio() {
       return notify('本手正在等待回读，确认后再改引擎或识别参数')
     if (reader && (link.control.armed.value || link.series.state.armed))
       return notify('先关闭外部操作，再调整识别方式或采样率')
-    if (!windows) {
-      Object.assign(s.form, timePlan(s.form))
-      s.form.aiMs = bound(s.form.aiMs, 100, 120000, 1000)
-      s.form.reviewMs = bound(s.form.reviewMs, 100, 60000, 450)
-    }
+
     if (nextModel !== model.value.id) s.lastEngine = model.value.id
     for (const k of Object.keys(prefs))
       if (s.form[k] !== undefined) prefs[k] = s.form[k]
     closeDialog()
-    if (!windows) saveValue('timing:' + variant.value, timePlan(prefs))
+
     if (reader) link.syncReader()
     if (!prefs.auto) link.control.off('自动分析已关闭')
     if (restart) {
@@ -1938,12 +1871,7 @@ export function useStudio() {
         engine.wake(variant.value)
     }
     // 显示、时间模板和后台偏好只影响下一手，切页与修改字号不会重置计时。
-    if (
-      (windows || restart || reader || autoChanged) &&
-      !s.editing &&
-      !s.training
-    )
-      refresh()
+    if (!s.editing && !s.training) refresh()
     else if (e.role === 'move' && e.phase === 'thinking')
       notify('当前手保持原用时，新的方案从下手生效')
   }
@@ -2121,34 +2049,9 @@ export function useStudio() {
   const perspective = computed(() => ({
     ai: s.ai,
     linkedSide: link.control.side.value,
-    flipped: windows ? s.flipped : s.own === 'black',
+    flipped: s.flipped,
   }))
   const mySide = computed(() => ownSideFor(perspective.value))
-  const lab = useLab({
-    s,
-    prefs,
-    e,
-    engine,
-    variant,
-    pos,
-    link,
-    model,
-    result,
-    notify,
-    safe,
-    quiesce,
-    runSearch,
-  })
-  const sources = useSources({
-    s,
-    prefs,
-    pos,
-    mySide,
-    link,
-    result,
-    notify,
-    trace,
-  })
   const myScore = (score) => scoreFor(score?.cp, mySide.value)
   const scoreText = (score) => labelScore(score?.cp, score?.mate, mySide.value)
   const scoreTone = (score) =>
@@ -2159,9 +2062,7 @@ export function useStudio() {
   const skippedOpponent = computed(
     () =>
       opponentTurn.value &&
-      (windows || link.control.armed.value
-        ? !prefs.analyzeOpponent
-        : prefs.myOnly) &&
+      !prefs.analyzeOpponent &&
       prefs.auto &&
       !e.pv.length &&
       !e.best,
@@ -2169,7 +2070,7 @@ export function useStudio() {
   watch(
     () => link.control.armed.value,
     (on, was) => {
-      if (on || !was || disposed || windows) return
+      if (on || !was || disposed) return
       engine.clearHand()
       // 手动关闭、权限失效与急停必须撤销已经排队的执行结果。
       if (branch || ['move', 'forecast'].includes(e.role)) {
@@ -2208,14 +2109,7 @@ export function useStudio() {
   watch(
     () => current.value,
     (node) => {
-      if (
-        windows ||
-        !node?.move ||
-        prefs.announce === 'off' ||
-        s.training ||
-        s.review
-      )
-        return
+      return
       const who = opp(pos.value.turn)
       if (
         (prefs.announce === 'mine' && who !== mySide.value) ||
@@ -2243,7 +2137,6 @@ export function useStudio() {
       return
     }
     if (
-      windows &&
       e.ctrlKey &&
       !e.altKey &&
       !e.repeat &&
@@ -2287,7 +2180,7 @@ export function useStudio() {
       }
       return
     }
-    if (s.compact || (!windows && !prefs.keyboard)) return
+    if (s.compact) return
     if (
       e.target.closest?.('input,textarea,select,[contenteditable]') ||
       s.modal ||
@@ -2369,13 +2262,10 @@ export function useStudio() {
     () => window.onDeskLayout?.('reset'),
     () => openDialog('settings', 'display'),
     () => openDialog('help'),
-    () => openDialog('classic'),
+    null, // 保留旧菜单编号，避免后续快捷键错位。
     link.pause,
     () => link.ui.mode && link.crop(),
     () => window.onDeskLayout?.('follow'),
-    () => openDialog('book', 'cloud'),
-    lab.open,
-    lab.compare,
   ]
   function switchTurn() {
     if (
@@ -2401,25 +2291,12 @@ export function useStudio() {
     localReady = true
     refresh()
   }
-  function legacy() {
-    if (windows) return
-    persist()
-    engine.close()
-    link.stop()
-    sessionStorage.setItem('jq-classic', '1')
-    location.reload()
-  }
   function flush() {
     if (!s.training) persist()
   }
   onMounted(() => {
     window.onStudioEngine = engine.receive
-    if (!windows) {
-      window.onThermal = thermal
-      native('thermal')
-        .then(thermal)
-        .catch(() => {})
-    }
+
     window.onStudyAction = (index) => {
       if (
         s.modal ||
@@ -2427,15 +2304,7 @@ export function useStudio() {
         (s.compact && ![4, 5, 7, 17, 32].includes(index))
       )
         return
-      if (
-        !windows &&
-        typeof document !== 'undefined' &&
-        document.activeElement?.closest?.(
-          'input,textarea,select,[contenteditable]',
-        ) &&
-        ![2, 6, 23, 30].includes(index)
-      )
-        return
+
       if ((s.training || s.editing) && ![4, 10, 13, 30].includes(index)) return
       if (s.review && ![4, 10, 13, 21, 23, 30].includes(index)) return
       menu[index]?.()
@@ -2470,8 +2339,6 @@ export function useStudio() {
     ...study,
     inspectSquare,
     meterScore,
-    lab,
-    sources,
     commitBanks,
     undoBank,
     editIssues,
@@ -2556,7 +2423,6 @@ export function useStudio() {
     changeBranch,
     bookAction,
     clearAnalysisCache,
-    legacy,
     compact,
     exercise,
   }

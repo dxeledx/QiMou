@@ -1,4 +1,4 @@
-"""Capture a single Win32 client area and address clicks only to its visible controls."""
+"""Capture a single Win32 client area and address clicks only to its own controls."""
 import ctypes as ct
 import os
 import re
@@ -14,6 +14,9 @@ import win32gui as gui
 import win32process
 import win32ui
 
+import evidence
+from rounds import Rounds
+
 user = ct.windll.user32
 user.SetProcessDpiAwarenessContext.argtypes = [ct.c_void_p]
 user.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
@@ -21,6 +24,13 @@ user.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
 
 def identity(hwnd):
     return win32process.GetWindowThreadProcessId(hwnd), gui.GetClassName(hwnd)
+
+
+def same_window(target):
+    try:
+        return gui.IsWindow(target[0]) and identity(target[0]) == target[1]
+    except gui.error:
+        return False
 
 
 def targets():
@@ -49,6 +59,8 @@ def size(target):
 
 def grab(target):
     w, h = size(target)
+    if user.IsHungAppWindow(wintypes.HWND(target[0])):
+        raise ValueError("目标窗口暂时没有响应")
     hwnd = target[0]
     source = win32ui.CreateDCFromHandle(gui.CreateDC("DISPLAY", None, None))
     dest = source.CreateCompatibleDC()
@@ -91,23 +103,93 @@ def points(frame, grid, move, flipped):
     return pair
 
 
+# 只在所选顶层窗口的子树内命中。桌面 WindowFromPoint 会在遮挡时命中正在工作的其他应用。
+_child = user.ChildWindowFromPointEx
+_child.restype = wintypes.HWND
+_child.argtypes = [wintypes.HWND, wintypes.POINT, wintypes.UINT]
+
+
+def method(value):
+    if value not in ("window", "direct", "mouse"):
+        raise ValueError("不支持的点击方式")
+    return value
+
+
+def locate(target, route, point, extent):
+    if size(target) != tuple(extent):
+        raise ValueError("窗口大小已变化")
+    hwnd = child = target[0]
+    screen = gui.ClientToScreen(hwnd, point)
+    if route == "mouse":
+        if gui.GetForegroundWindow() != hwnd:
+            raise ValueError("等待原窗口回到前台")
+        child = gui.WindowFromPoint(screen)
+        if not child or (child != hwnd and not gui.IsChild(hwnd, child)):
+            raise ValueError("目标被遮挡")
+    elif route == "window":
+        # 每层重新换算客户区坐标。忽略不可见、禁用、透明控件，跨进程子窗口不投递。
+        for _ in range(16):
+            pos = gui.ScreenToClient(child, screen)
+            hit = _child(child, wintypes.POINT(*pos), 1 | 2 | 4)
+            if not hit or hit == child:
+                break
+            if not gui.IsChild(hwnd, hit) or identity(hit)[0][1] != target[1][0][1]:
+                raise ValueError("目标子窗口已改变")
+            child = hit
+        else:
+            raise ValueError("窗口层级异常")
+    elif route != "direct":
+        raise ValueError("点击方式已失效")
+    if child != hwnd and identity(child)[0][1] != target[1][0][1]:
+        raise ValueError("目标不属于原进程")
+    x, y = gui.ScreenToClient(child, screen)
+    w, h = gui.GetClientRect(child)[2:]
+    if not (0 <= x < min(w, 32768) and 0 <= y < min(h, 32768)):
+        raise ValueError("点击位置超出窗口")
+    return child, win32api.MAKELONG(x, y)
+
+
+def click(target, route, point, extent, verify, original=None):
+    child, pos = locate(target, route, point, extent)
+    if original and original != (child, pos):
+        raise ValueError("目标位置发生变化")
+    verify()
+    gui.PostMessage(child, win32con.WM_MOUSEMOVE, 0, pos)
+    verify()
+    gui.PostMessage(child, win32con.WM_LBUTTONDOWN, 1, pos)
+    try:
+        time.sleep(.042)
+    finally:
+        # 即使用户刚刚急停，之前发出的按下仍要配对松开，不把松开发给其他控件。
+        try:
+            gui.PostMessage(child, win32con.WM_LBUTTONUP, 0, pos)
+        except gui.error:
+            pass
+
+
 class Moves:
     def __init__(self, emit):
         self.emit = emit
         self.ready = False
         self.input_lock = threading.Lock()
-        self.epoch = 0
+        self.series = Rounds()
+        self.epoch = self.serial = self.sequence = 0
         self.reset()
         self.fen = self.best = None
         self.searching = False
 
     def reset(self):
         self.epoch += 1
-        self.key = self.proof = self.target = self.posted = None
-        self.held = False
+        self.key = self.proof = self.target = self.posted = self.hand = None
+        self.held = self.blocked = False
+        self.blocked_points = None
+        self.route = "window"
+
+    def reset_all(self):
+        self.reset()
+        self.series.reset()
 
     def invalidate_search(self):
-        # 引擎可以独立重启，旧搜索和复核凭据随进程失效，同一窗口的授权与去重记录仍然有效。
         self.epoch += 1
         self.proof = self.fen = self.best = None
         self.searching = False
@@ -116,32 +198,34 @@ class Moves:
         if not (self.ready and target and target == self.target and self.key and self.key == data.get("key")):
             raise ValueError("原窗口授权已结束")
 
+    def hold(self):
+        self.held = True
+        self.hand = None
+        self.invalidate_search()
+
+    def available(self, target):
+        try:
+            size(target)
+            return self.route != "mouse" or gui.GetForegroundWindow() == target[0]
+        except (ValueError, gui.error):
+            return False
+
     def round(self, target, data, resume):
         self.verify_key(target, data)
         if not resume:
-            self.held = True
-            self.invalidate_search()
+            self.hold()
             return True
         if data.get("side") not in ("red", "black"):
             raise ValueError("无法确定原窗口下方的颜色")
-        # 仅在用户手动确认轮次时请求焦点，重连和后台检查不改变前台应用。
-        if data.get("focus") and gui.GetForegroundWindow() != target[0]:
-            try:
-                gui.SetForegroundWindow(target[0])
-            except gui.error:
-                pass
-        if self.input_lock.locked() or gui.GetForegroundWindow() != target[0]:
-            return dict(waiting=True)
-        try:
-            size(target)
-        except (ValueError, gui.error):
+        if self.input_lock.locked() or not self.available(target):
+            self.blocked = True
             return dict(waiting=True)
         self.verify_key(target, data)
-        self.invalidate_search()
-        if data.get("newGame"):
-            self.posted = None
+        if data.get("newGame") or (self.held and self.posted and data.get("recheckedFen") == self.posted):
+            self.posted = self.hand = None
+            self.invalidate_search()
         self.side = "w" if data["side"] == "red" else "b"
-        self.held = False
+        self.held = self.blocked = False
         return dict(ready=True)
 
     def hotkey(self, closed):
@@ -151,9 +235,10 @@ class Moves:
         msg = wintypes.MSG()
         try:
             while not closed.wait(.025):
-                if user.PeekMessageW(ct.byref(msg), None, 0x312, 0x312, 1) and self.key:
-                    self.reset()
-                    self.emit("onMoveDisabled", "已紧急停止自动走棋")
+                if user.PeekMessageW(ct.byref(msg), None, 0x312, 0x312, 1):
+                    self.reset_all()
+                    self.emit("onMoveDisabled", "已紧急停止")
+                    self.emit("onSeriesOff", "已紧急停止")
         finally:
             self.ready = False
             user.UnregisterHotKey(None, 1)
@@ -170,85 +255,199 @@ class Moves:
             self.best = line.split()[1]
             self.searching = False
 
-    def arm(self, target, side):
+    def arm(self, target, side, route="window"):
         if not target or not self.ready or side not in ("red", "black"):
             raise ValueError("请检查所选窗口和 Ctrl+Alt+. 快捷键是否可用")
         size(target)
         self.reset()
+        self.route = method(route)
         self.side = "w" if side == "red" else "b"
-        if gui.GetForegroundWindow() != target[0]:
-            try:
-                gui.SetForegroundWindow(target[0])
-            except gui.error:
-                pass
-        if gui.GetForegroundWindow() != target[0]:
-            raise ValueError("无法激活投屏，请还原窗口并重试")
         self.target = target
         self.key = secrets.token_hex(16)
         return self.key
 
+    def change_input(self, target, data):
+        route = method(data["method"])
+        if not self.input_lock.acquire(False):
+            return dict(busy=True)
+        try:
+            if data.get("channel") == "series":
+                self.series.verify(target, data)
+                self.series.pending = None
+                self.series.route = route
+            elif data.get("channel") == "move":
+                self.verify_key(target, data)
+                self.epoch += 1
+                self.proof = self.hand = None
+                self.route = route
+                self.blocked_points = None
+                self.blocked = False
+            else:
+                raise ValueError("未知操作")
+            return dict(ready=True)
+        finally:
+            self.input_lock.release()
+
     def check(self, target, data):
         self.verify_key(target, data)
-        if not (not self.held and self.fen
-                and self.fen == data["fen"] and self.fen.split()[1:2] == [self.side]
-                and self.best == data["move"] and re.fullmatch("[a-i][0-9][a-i][0-9]", self.best)
-                and gui.GetForegroundWindow() == target[0]):
-            raise ValueError("局面或前台窗口已变化，已停止")
+        if not (not self.held and self.fen and self.fen == data["fen"]
+                and self.fen.split()[1:2] == [self.side] and self.best == data["move"]
+                and re.fullmatch("[a-i][0-9][a-i][0-9]", self.best)):
+            raise ValueError("当前引擎着法已过期")
+        if not self.available(target):
+            self.blocked = True
+            raise ValueError("等待原窗口恢复")
 
     def play(self, target, data):
-        # WebView2 调用可以并发。复核凭据只消费一次，急停和切换窗口无需等待落子间隔。
+        # 急停不等待锁。落子前再次检查授权、棋盘、请求时效和窗口归属。
         self.verify_key(target, data)
         with self.input_lock:
             self.verify_key(target, data)
             if self.posted and data["fen"] == self.posted:
-                return True
+                return dict(sent=True)
+            if self.series.pending and time.monotonic()-self.series.pending[1] < 2.5:
+                return dict(defer="等待结算按钮消失")
             try:
-                self._send_pair(target, data)
-                return True
-            except (ValueError, gui.error) as exc:
+                return self._send_pair(target, data)
+            except (ValueError, gui.error, OSError) as exc:
                 self.verify_key(target, data)
                 if data["fen"] == self.posted:
-                    return dict(partial="选子已发出，正在等待投屏回读")
-                return dict(defer=str(exc))
+                    return dict(partial="等待落点", phase="source", hand=(self.hand or {}).get("id", ""))
+                return dict(defer=str(exc), block="window" if self.blocked else "frame")
 
     def _send_pair(self, target, data):
         self.check(target, data)
         proof, self.proof = self.proof, None
-        if not proof or proof[0] != data["ticket"] or time.monotonic()-proof[1] > .8 or proof[3] != self.epoch:
+        if not proof or proof[0] != data["ticket"] or time.monotonic()-proof[1] > .9 or proof[3] != self.epoch:
             raise ValueError("复核已过期")
-        frame = proof[2]
+        frame, route = proof[2], self.route
+        extent = tuple(frame["source"][2:])
         pair = points(frame, data["grid"], data["move"], data["flipped"])
-        hwnd = target[0]
-
-        def locate(point):
-            if size(target) != tuple(frame["source"][2:]):
-                raise ValueError("窗口大小已变化")
-            screen = gui.ClientToScreen(hwnd, point)
-            child = gui.WindowFromPoint(screen)
-            if child != hwnd and not gui.IsChild(hwnd, child):
-                raise ValueError("投屏被遮挡")
-            x, y = gui.ScreenToClient(child, screen)
-            w, h = gui.GetClientRect(child)[2:]
-            if not (0 <= x < w and 0 <= y < h):
-                raise ValueError("点击位置超出窗口")
-            return child, win32api.MAKELONG(x, y)
-
-        controls = [locate(p) for p in pair]
+        try:
+            controls = [locate(target, route, p, extent) for p in pair]
+        except (ValueError, gui.error):
+            if route == "mouse":
+                self.blocked_points = (pair, extent)
+                self.blocked = True
+            raise
         if controls[0][0] != controls[1][0] or pair[0] == pair[1]:
             raise ValueError("棋盘不在同一控件内")
-        for i, point in enumerate(pair):
-            if i:
-                time.sleep(min(550, max(160, int(data.get("gap", 210)))) / 1000)
-            child, pos = locate(point)
-            if (child, pos) != controls[i]:
-                raise ValueError("投屏已变化")
+
+        def valid():
             self.check(target, data)
             if proof[3] != self.epoch:
                 raise ValueError("棋盘或引擎已变化")
-            gui.PostMessage(child, win32con.WM_MOUSEMOVE, 0, pos)
-            gui.PostMessage(child, win32con.WM_LBUTTONDOWN, 1, pos)
-            self.posted = data["fen"]
-            try:
-                time.sleep(.042)
-            finally:
-                gui.PostMessage(child, win32con.WM_LBUTTONUP, 0, pos)
+
+        def index(i):
+            n = (9-int(data["move"][i+1]))*9+ord(data["move"][i])-97
+            return 89-n if data["flipped"] else n
+
+        hand = dict(id=secrets.token_hex(16), start=time.monotonic(), origin=index(0), dest=index(2),
+                    flipped=data["flipped"], move=self.best, fen=self.fen, epoch=self.epoch,
+                    baseline=proof[4] if len(proof)>4 else None, checks=0, votes=0,
+                    source=True, observed=False, permit=None, done=False)
+        self.serial += 1
+        click(target, route, pair[0], extent, valid, controls[0])
+        # 调用完成时急停或换窗可能已撤销原凭据，不能覆盖新局的手次。
+        self.verify_key(target, data)
+        self.posted, self.hand = data["fen"], hand
+        time.sleep(min(550, max(160, int(data.get("gap", 210)))) / 1000)
+        valid()
+        if hand["baseline"] is not None:
+            current = evidence.tiles(grab(target), frame)
+            if evidence.disturbed(hand["baseline"], current, hand["origin"], hand["dest"]):
+                raise ValueError("选子后棋盘已变化")
+        if time.monotonic()-hand["start"] > 1.25:
+            raise ValueError("等待棋盘恢复")
+        click(target, route, pair[1], extent, valid, controls[1])
+        hand.update(source=False, paired=time.monotonic())
+        return dict(phase="pair", hand=hand["id"])
+
+    def observe(self, target, frame, image, stamp):
+        if not self.key or self.target != target:
+            return
+        if self.blocked and not self.input_lock.locked() and self.available(target):
+            if self.blocked_points and self.route == "mouse":
+                pair, extent = self.blocked_points
+                if image.size == extent:
+                    try:
+                        for p in pair:
+                            locate(target, self.route, p, extent)
+                    except (ValueError, gui.error):
+                        return
+                self.blocked_points = None
+            self.blocked = False
+            self.emit("onMoveReady", dict(key=self.key))
+        h = self.hand
+        if (h and not h["source"] and not h["observed"] and not h["done"] and
+                h["paired"]+.60 < stamp < h["start"]+10 and self.epoch == h["epoch"]
+                and evidence.selected(h["baseline"], evidence.tiles(image, frame), h["origin"], frame)):
+            h["observed"] = True
+            frame["selectedHand"] = h["id"]
+
+    def owns(self, h, data):
+        return (h is not None and h is self.hand and self.key and self.key == data.get("key")
+                and h["id"] == data.get("hand") and h["fen"] == data.get("fen")
+                and h["move"] == data.get("move"))
+
+    def recover(self, op, target, data, scan):
+        h = self.hand
+        if op == "closeHand":
+            if self.owns(h, data):
+                self.hand = None
+            return True
+        if not self.input_lock.acquire(False):
+            return dict(waiting=True)
+        try:
+            def valid():
+                if (not self.owns(h, data) or h["done"] or self.epoch != h["epoch"] or
+                        not (h["source"] or h["observed"]) or time.monotonic()-h["start"] > 12
+                        or self.series.pending and time.monotonic()-self.series.pending[1] < 2.5):
+                    raise ValueError("本手不可补点")
+                self.check(target, data)
+
+            valid()
+            start = time.monotonic()
+            if op == "reviewHand":
+                if h["checks"] >= 5:
+                    return dict(retired=True)
+                h["checks"] += 1
+                h["permit"] = None
+                image = grab(target)
+                frame = scan(image)
+                valid()
+                sample = evidence.tiles(image, frame)
+                yes = (time.monotonic()-start < .85 and
+                       evidence.selected(h["baseline"], sample, h["origin"], frame))
+                if not yes or h.get("size") != image.size or start-h.get("stamp", 0) > 2.2:
+                    h.update(votes=0, first=start)
+                h["votes"] += int(yes)
+                self.sequence += 1
+                h.update(frame=frame, size=image.size, stamp=start, seq=self.sequence, seen=sample)
+                if h["votes"] >= 2 and start-h["first"] >= .16:
+                    h["permit"] = secrets.token_hex(16)
+                return dict(frame=frame, selected=bool(yes), sequence=h["seq"], permit=h["permit"] or "")
+            if (not h["permit"] or data.get("permit") != h["permit"] or data.get("sequence") != h["seq"]
+                    or start-h["stamp"] > .9):
+                return dict(landed=False)
+            # 补偿只能使用原手的终点，不能重发选子。用户切换、结算或选中消失时立即放弃。
+            frame = h["frame"]
+            image = grab(target)
+            latest = evidence.tiles(image, frame)
+            if (image.size != h["size"] or time.monotonic()-h["stamp"] > .95 or
+                    not evidence.selected(h["baseline"], latest, h["origin"], frame)
+                    or evidence.disturbed(h["seen"], latest, h["origin"], h["dest"])):
+                h.update(permit=None, votes=0)
+                return dict(landed=False)
+            point = points(frame, data["grid"], h["move"], h["flipped"])[1]
+            h["permit"] = None
+            self.serial += 1
+            click(target, self.route, point, h["size"], valid)
+            h["done"] = True
+            return dict(landed=True, retired=True)
+        except (ValueError, gui.error, OSError):
+            if h:
+                h.update(permit=None, votes=0)
+            return dict(waiting=True)
+        finally:
+            self.input_lock.release()

@@ -1,6 +1,5 @@
 <script setup>
 import { ref, inject, computed, watch, onMounted, onUnmounted } from 'vue'
-import { windows } from '../native'
 import {
   roleAt,
   side,
@@ -57,7 +56,7 @@ function openMenu(e, i) {
   }
 }
 function handleKey(ev) {
-  if (windows || !prefs.keyboard || s.compact || s.modal || s.pending) return
+  return
   const key = ev.key
   if (key === 'Escape') {
     cursor.value = -1
@@ -245,8 +244,7 @@ function up(e) {
     j = locate(e)
   drag.value = null
   if (j < 0) return
-  if (mark && i === j && e.button === 2 && !windows) openMenu(e, i)
-  else if (mark) pushArrow(i, j)
+  if (mark) pushArrow(i, j)
   else if (i === j || s.editing) handleSquare(j)
   else if (side(p.value.cells[i]) === p.value.turn) {
     s.selected = i
@@ -300,7 +298,7 @@ const discs = computed(() =>
     xmlns="http://www.w3.org/2000/svg"
     aria-label="棋盘，单击或拖动走子，右键拖动标记"
     role="application"
-    :tabindex="windows || !prefs.keyboard || s.compact ? -1 : 0"
+    tabindex="-1"
     @keydown="handleKey"
     @focus="cursor = atView(76, s.flipped)"
     @blur="cursor = -1"

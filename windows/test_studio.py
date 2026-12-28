@@ -38,6 +38,7 @@ def check(host):
                        b.right <= innerWidth + 1 && document.querySelectorAll('.mode-switch button').length === 2
             })()"""), js("document.body.innerText.slice(0,350)")
         assert host.engine.proc is None
+        previous_variant = None
         for model, (variant, _) in PROFILES.items():
             i = int(variant == "xiangqi")
             w.run_js(f"document.querySelectorAll('.mode-switch button')[{i}].click()")
@@ -47,9 +48,12 @@ def check(host):
               el.value = '{model}'
               el.dispatchEvent(new Event('change', {{bubbles:true}}))
             }})()""")
-            # 选模型仅更新偏好。切换棋种会恢复待命，必须显式请求首次分析。
-            if not host.engine.proc:
+            # 切棋种后才需要手动启动。已开启自动分析时，同一棋种换引擎会自行重算；
+            # 此时旧进程可能已经退出而新进程尚未启动，再按一次开关反而会停止计算。
+            if previous_variant != variant:
                 w.run_js("window.onStudyAction(5)")
+            previous_variant = variant
+            print("Checking", model, flush=True)
             wait(lambda: host.engine.profile and host.engine.profile.model == model and host.moves.best and js("!!document.querySelector('.play-one')"))
             print(model, host.moves.best, host.moves.fen, flush=True)
         w.run_js("""(() => {
@@ -83,6 +87,26 @@ def check(host):
         w.run_js("document.querySelector('button[title^=恢复完整窗口]').click()")
         wait(lambda: js("!!document.querySelector('.workspace')") and w.width >= 900)
         print("Studio: 7 engines, board detection, image input and floating window passed")
+        # 只向本轮内存页面送测试棋盘，不选择其他应用，不授权点击。
+        import json
+        session = host.source_id + 1
+        w.run_js(f"onScanStatus({{state:'live', label:'练习窗口', session:{session}}})")
+        for seq in (1, 2):
+            packet = {**frame, "session": session, "sequence": seq}
+            w.run_js("onScanBoxes(" + json.dumps(packet) + ")")
+        wait(lambda: js("document.querySelectorAll('.automation select').length===2"))
+        for route in ("direct", "mouse", "window"):
+            w.run_js(f"""(() => {{
+               const a=document.querySelectorAll('.automation select')[0]
+               a.value='{route}';a.dispatchEvent(new Event('change',{{bubbles:true}}))
+            }})()""")
+            wait(lambda: js(f"""(()=>{{
+             const [m,r]=document.querySelectorAll('.automation select')
+             return m.value==='{route}' && r.value==='window' && r.options.length===3 &&
+                    m.closest('.operation').scrollWidth<=m.closest('.operation').clientWidth+2
+            }})()"""))
+        assert not host.moves.key and not host.moves.series.key
+        print("WebView2: independent routes, no implicit authorization OK")
         check.passed = True
     finally:
         w.destroy()

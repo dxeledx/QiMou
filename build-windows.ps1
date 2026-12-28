@@ -586,7 +586,7 @@ try {
     }
 
     $requiredFiles = @(
-        'prepare.sh',
+        'windows\assets.lock',
         'gui\package.json',
         'gui\package-lock.json',
         'windows\requirements.txt',
@@ -659,11 +659,11 @@ try {
 
     Write-Stage 'Restore pinned assets and local toolchain'
     if (Test-Path -LiteralPath $script:CurlExe) {
-        # Asset pins are maintained once in prepare.sh and shared with macOS.
-        $prepareLines = @(Get-Content -LiteralPath (Join-Path $Root 'prepare.sh') -Encoding UTF8)
+        # Asset pins are maintained once in the Windows asset manifest.
+        $assetLines = @(Get-Content -LiteralPath (Join-Path $Root 'windows\assets.lock') -Encoding UTF8)
         $modelCount = 0
-        foreach ($line in $prepareLines) {
-            if ($line -match '^get_asset vendor/(jieqi|classifier|pieces|pose|xiangqi)\.onnx ([0-9a-fA-F]{64}) (https://\S+)$') {
+        foreach ($line in $assetLines) {
+            if ($line -match '^(jieqi|classifier|pieces|pose|xiangqi)\.onnx ([0-9a-fA-F]{64}) (https://\S+)$') {
                 $assetName = $Matches[1]
                 $assetSha = $Matches[2]
                 $assetUrl = $Matches[3]
@@ -671,11 +671,11 @@ try {
                 $modelCount++
             }
         }
-        if ($modelCount -ne 5) { throw ("Expected 5 ONNX model pins in prepare.sh, found {0}." -f $modelCount) }
+        if ($modelCount -ne 5) { throw ("Expected 5 ONNX model pins in windows\assets.lock, found {0}." -f $modelCount) }
 
         $assetCount = 0
-        foreach ($line in $prepareLines) {
-            if ($line -match '^get_asset vendor/([\w.-]+\.(?:nnue|jqn|zip|7z)) ([0-9a-fA-F]{64}) (https://\S+)$') {
+        foreach ($line in $assetLines) {
+            if ($line -match '^([\w.-]+\.(?:nnue|jqn|zip|7z)) ([0-9a-fA-F]{64}) (https://\S+)$') {
                 $assetName = $Matches[1]
                 $assetSha = $Matches[2]
                 $assetUrl = $Matches[3]
@@ -683,7 +683,7 @@ try {
                 $assetCount++
             }
         }
-        if ($assetCount -ne 5) { throw ("Expected 5 engine asset pins in prepare.sh, found {0}." -f $assetCount) }
+        if ($assetCount -ne 5) { throw ("Expected 5 engine asset pins in windows\assets.lock, found {0}." -f $assetCount) }
     }
 
     $llvmSha = '45145C035D9246E1DE16F1873AA9AFA863D93909F4A8F363E2EB38A04031D3C3'
@@ -733,7 +733,7 @@ try {
     $www = Join-Path $Root 'vendor\www'
     Push-Location -LiteralPath (Join-Path $Root 'gui')
     try {
-        Invoke-Native -FilePath $script:NodeExe -ArgumentList @($vite, 'build', '--mode', 'windows', '--outDir', $www, '--emptyOutDir') -Activity 'Build Windows WebView2 frontend with Vite'
+        Invoke-Native -FilePath $script:NodeExe -ArgumentList @($vite, 'build', '--outDir', $www, '--emptyOutDir') -Activity 'Build Windows WebView2 frontend with Vite'
     } finally {
         Pop-Location
     }
@@ -744,6 +744,7 @@ try {
     if (!$SkipTests) {
         Write-Stage 'Run automated tests'
         Invoke-Native -FilePath $python -ArgumentList @('-X', 'utf8', (Join-Path $Root 'windows\test_windows.py')) -Activity 'Run Windows Python tests'
+        Invoke-Native -FilePath $python -ArgumentList @('-X', 'utf8', (Join-Path $Root 'windows\test_automation.py')) -Activity 'Test background input and next-game control'
 
         $testFiles = @(Get-ChildItem -LiteralPath (Join-Path $Root 'gui\tests') -File -Filter '*.test.mjs' | Sort-Object Name | ForEach-Object { $_.FullName })
         if ($testFiles.Count -eq 0) { throw 'No Node.js test files were found under gui\tests.' }

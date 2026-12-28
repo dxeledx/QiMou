@@ -222,7 +222,7 @@ class Tests(unittest.TestCase):
                             win32con=SimpleNamespace(WM_MOUSEMOVE=1, WM_LBUTTONDOWN=2, WM_LBUTTONUP=3)):
             ctl = capture.Moves(lambda *_: None)
             ctl.ready = True
-            key = ctl.arm(target, "red")
+            key = ctl.arm(target, "red", "mouse")
             frame = {"grid":[25,25,400,450], "source":[0,0,450,500]}
             data = dict(fen="start w - - 0 1", move="a0i9", key=key, flipped=False,
                         ticket="one", grid=[25,25,50,50], side="red")

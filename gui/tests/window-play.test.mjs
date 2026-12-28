@@ -550,7 +550,7 @@ function playClock(t) {
 
 const taggedSource = { partial: '终点未发', hand: 'hand-1', phase: 'source' }
 
-test('Mac 默认定向到原窗口，终点确定未发时需两张独立新帧，只补终点一次', async (t) => {
+test('Windows 默认定向到原窗口，终点确定未发时需两张独立新帧，只补终点一次', async (t) => {
   const tick = playClock(t)
   let seq = 10
   const landings = []
@@ -877,4 +877,170 @@ test('权限撤销后迟到的选中证据无法点击，也不会向鼠标方�
   assert(s.play.needsPermission.value && !s.play.armed.value)
   assert(!s.calls.includes('landHand'))
   assert.equal(s.calls.filter((k) => k === 'arm').length, 1)
+})
+
+test('窗口只消费选子事件时按手次补一次落点，超时或其他手次不触发', async (t) => {
+  const tick = playClock(t)
+  let seq = 10
+  const s = fixture(t, {
+    play: () => ({ phase: 'pair', hand: 'current' }),
+    retry: () => true,
+    closeHand: () => true,
+    reviewHand: () => ({
+      selected: true,
+      sequence: ++seq,
+      frame: picture(start),
+      permit: 'valid',
+    }),
+    landHand: ({ hand, sequence }) => {
+      assert.equal(hand, 'current')
+      assert.equal(sequence, 12)
+      return { landed: true }
+    },
+  })
+  await s.play.toggle()
+  await s.suggest('h7h9')
+  await tick(1150)
+  s.play.observeSelection('old')
+  await tick(600)
+  assert(!s.calls.includes('reviewHand'))
+  s.play.observeSelection('current')
+  await tick(600)
+  s.play.observeSelection('current')
+  await tick(65000)
+  for (const [op, n] of [
+    ['play', 1],
+    ['reviewHand', 2],
+    ['landHand', 1],
+  ])
+    assert.equal(s.calls.filter((v) => v === op).length, n)
+  assert.equal(s.play.expectedMove(), 'h7h9')
+  await s.follow('h7h9', 'd7e9')
+  assert(!s.play.expectedMove() && s.play.armed.value)
+})
+test('改变点击方式不撤销开关，原窗口切换失败时不自动使用其他方式', async (t) => {
+  const tick = playClock(t)
+  const s = fixture(t, {
+    changeInput: ({ key, method }) => {
+      assert.equal(key, 'game')
+      if (method === 'mouse') throw Error('权限不足')
+      return { ready: true }
+    },
+  })
+  await s.play.toggle()
+  assert((await s.play.changeInput('direct', '')).ready)
+  await assert.rejects(s.play.changeInput('mouse', ''), /权限不足/)
+  assert(!s.play.changingInput.value && s.play.armed.value)
+  assert(!s.calls.includes('disarm'))
+  await s.suggest('h7h9')
+  await tick(600)
+  assert.deepEqual(s.sent, ['h7h9'])
+})
+
+test('恢复通知早于最后一次失败返回时不会丢失，解开等待后只走一次', async (t) => {
+  const tick = playClock(t)
+  let n = 0
+  const f = fixture(t, {
+    recheck() {
+      if (++n === 4) window.onMoveReady({ key: 'game' })
+      return n <= 4
+        ? { retry: true, waiting: true, block: 'window' }
+        : { ticket: 'checked', frame: picture(start) }
+    },
+    retry: () => true,
+  })
+  await f.play.toggle()
+  await f.suggest('h7h9')
+  await tick(3000)
+  assert.equal(n, 5)
+  assert.deepEqual(f.sent, ['h7h9'])
+  assert(f.play.armed.value)
+})
+test('主动取帧用尽后只消费一次被动恢复，两张相同序号不能触发', async (t) => {
+  const tick = playClock(t)
+  let fresh = false,
+    count = 0
+  const f = fixture(t, {
+    recheck: ({ passiveSequence }) => {
+      count++
+      if (!fresh) return { retry: true, waiting: true, block: 'frame' }
+      assert.equal(passiveSequence, 55)
+      return { ticket: 'checked', frame: picture(start) }
+    },
+    retry: () => true,
+  })
+  await f.play.toggle()
+  await f.suggest('h7h9')
+  await tick(4500)
+  f.play.wake('frame')
+  await tick(500)
+  assert.equal(count, 5)
+  fresh = true
+  f.play.observeCleanFrame(54, 95)
+  await tick(250)
+  f.play.observeCleanFrame(54, 100)
+  f.play.observeCleanFrame(55, 5000)
+  assert.equal(count, 5)
+  f.play.observeCleanFrame(55, 118)
+  await tick(800)
+  assert.equal(count, 6)
+  assert.deepEqual(f.sent, ['h7h9'])
+})
+test('持续的新帧也不能反复开启被动恢复', async (t) => {
+  const tick = playClock(t)
+  let n = 0
+  const f = fixture(t, {
+    recheck: () => {
+      n++
+      return { retry: true, waiting: true, block: 'frame' }
+    },
+  })
+  await f.play.toggle()
+  await f.suggest('h7h9')
+  for (let i = 1; i <= 300; i++) {
+    await tick(250)
+    f.play.wake('frame')
+    f.play.observeCleanFrame(i, 100)
+    f.play.recover()
+  }
+  assert(n <= 6)
+  assert(f.play.armed.value)
+  assert.equal(f.sent.length, 0)
+})
+
+test('搜索凭据持续不一致时本手最多重建一次引擎，不能无限刷新', async (t) => {
+  const tick = playClock(t)
+  let resets = 0
+  const f = fixture(t, { recheck: () => ({ retry: true, rebind: true }) })
+  f.engine.reconnect = () => resets++
+  await f.play.toggle()
+  for (let i = 0; i < 24; i++) {
+    await f.suggest('h7h9')
+    await tick(630)
+    f.play.recover()
+  }
+  assert.equal(resets, 1)
+  assert(f.play.armed.value && f.play.waitingForChange.value)
+  assert.equal(f.sent.length, 0)
+  assert(f.calls.filter((x) => x === 'recheck').length <= 6)
+})
+test('同局中断后恢复有效凭据，开关保留并继续本手', async (t) => {
+  const tick = playClock(t)
+  let resets = 0
+  const f = fixture(t, {
+    recheck: () =>
+      resets
+        ? { ticket: 'checked', frame: picture(start) }
+        : { retry: true, rebind: true },
+  })
+  f.engine.reconnect = () => resets++
+  await f.play.toggle()
+  for (let i = 0; i < 5; i++) {
+    await f.suggest('h7h9')
+    await tick(600)
+    f.play.recover()
+  }
+  assert.equal(resets, 1)
+  assert.deepEqual(f.sent, ['h7h9'])
+  assert(f.play.armed.value)
 })

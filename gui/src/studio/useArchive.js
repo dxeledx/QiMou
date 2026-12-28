@@ -14,7 +14,7 @@ import {
   xqfMainline,
 } from './fileFormats.js'
 import { saveGame } from './library.js'
-import { native, windows } from '../native'
+import { native } from '../native'
 
 export function useArchive({
   s,
@@ -115,7 +115,7 @@ export function useArchive({
     return safe(async () => {
       const doc = await loadNotation(file, variant.value)
       if (target !== s.modal) return
-      if (windows) return loadParsed(doc)
+      return loadParsed(doc)
       s.imported = { doc, summary: openingPreview(doc), file: file.name }
       s.text = ''
     })

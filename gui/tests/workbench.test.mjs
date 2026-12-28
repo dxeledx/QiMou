@@ -69,6 +69,7 @@ function setup(
   }
   const settings = {
     variant: 'xiangqi',
+    mode: 'time',
     pv: 1,
     ms: 260,
     threads: 1,
@@ -136,6 +137,7 @@ function setup(
             (move === 'h2e2' && hasPonder ? ' ' + reply : ''),
           active.task,
         )
+        if (role === 'move') emit(a, 'bestmove ' + move, active.task)
         if (role === 'scout') emit(a, 'bestmove ' + move, active.task)
       }
       if (a.text === 'stop' && active)
@@ -171,7 +173,8 @@ function setup(
     addEventListener() {},
     removeEventListener() {},
     confirm: () => true,
-    webkit: { messageHandlers: { native: { postMessage: native } } },
+    chrome: { webview: {} },
+    pywebview: { api: { request: (op, data) => native({ op, ...data }) } },
   }
   const mod = { exports: {} }
   new Function('require', 'module', 'exports', code)(require, mod, mod.exports)
@@ -222,91 +225,6 @@ function setup(
     position: () => p,
   }
 }
-for (const [kind, actual, hasPonder, fastHit] of [
-  ['猜中', 'h9g7', true, true],
-  ['猜错', 'b9c7', true, true],
-  ['主动寻找应手', 'h9g7', false, true],
-  ['命中仍按步时', 'h9g7', true, false],
-]) {
-  test('工作台整链 · ' + kind + '，只有当前手正式终值可提交', async (t) => {
-    const f = setup(t, { hasPonder, fastHit }),
-      c = f.studio.link.control
-    await f.connect()
-    await c.toggle()
-    await waitFor(() => f.searches.some((x) => x.role === 'move'))
-    f.studio.s.tab = 'score'
-    f.feed()
-    await delay(90)
-    assert.equal(f.checked.length, 0)
-    assert.equal(f.played.length, 0)
-    await waitFor(() => f.played.length === 1)
-    assert(f.checked[0].elapsed >= 260)
-    assert.equal(f.played[0].move, 'h2e2')
-    f.push('h2e2')
-    await waitFor(() => f.searches.some((x) => x.role === 'forecast'))
-    const branch = f.searches.find((x) => x.role === 'forecast')
-    assert.equal(f.studio.e.delivery, null)
-    assert.equal(f.studio.s.doc.nodes.length, 2)
-    assert.equal(f.studio.current.value.score, undefined)
-    assert.equal(f.studio.pos.value.turn, 'black')
-    assert.equal(
-      f.searches.some((x) => x.role === 'scout'),
-      !hasPonder,
-    )
-    f.push(actual)
-    await nextTick()
-    if (actual === 'b9c7' || !fastHit) {
-      await waitFor(
-        () => f.searches.filter((r) => r.role === 'move').length === 2,
-      )
-      f.receive({ id: branch.id, task: branch.task, text: 'bestmove h0g2' })
-      await delay(60)
-      assert.equal(f.played.length, 1)
-    }
-    await waitFor(() => f.played.length === 2)
-    assert.equal(f.played[1].fen, toFen(f.position()))
-    const direct = actual === 'h9g7' && fastHit
-    assert.equal(f.played[1].move, direct ? 'h0g2' : 'b0c2')
-    assert.equal(
-      f.requests.filter((r) => r.op === 'promoteSearch').length,
-      direct ? 1 : 0,
-    )
-    if (!direct) assert(f.checked[1].elapsed >= 260)
-    f.feed()
-    await delay(55)
-    assert.equal(f.played.length, 2)
-    assert(c.armed.value)
-  })
-}
-test('工作台整链 · 猜着期间急停，迟到的同坐标预测没有操作权', async (t) => {
-  const f = setup(t)
-  await f.connect()
-  await f.studio.link.control.toggle()
-  await waitFor(() => f.played.length === 1)
-  f.push('h2e2')
-  await waitFor(() => f.searches.some((r) => r.role === 'forecast'))
-  const old = f.searches.at(-1)
-  f.studio.emergency()
-  f.push('h9g7')
-  f.receive({ id: old.id, task: old.task, text: 'bestmove h0g2' })
-  await delay(380)
-  assert.equal(f.played.length, 1)
-  assert(!f.studio.link.control.armed.value)
-  assert.equal(f.studio.e.delivery, null)
-})
-test('工作台整链 · 单步确认只执行用户确认的一手，回读后不会接管下一步', async (t) => {
-  const f = setup(t)
-  await f.connect()
-  f.studio.forceNow()
-  await waitFor(() => f.studio.e.best)
-  await f.studio.link.submitOnce()
-  await waitFor(() => f.played.length === 1)
-  f.push('h2e2')
-  f.push('h9g7')
-  await delay(350)
-  assert.equal(f.played.length, 1)
-  assert(!f.studio.link.control.armed.value)
-})
 test('换色赛的固定暗底和积分重算不泄露到盘面或重复计分', () => {
   const p = initial('jieqi'),
     s = pairMatch(p, { a: 'jieqi', b: 'jqe', seed: 130, maxPly: 4 })
@@ -362,7 +280,9 @@ test('工作台实钟 · 选子后短暂失联，恢复时只补终点，双步�
   f.feed()
   await waitFor(() => landed === 1)
   assert.equal(link.control.deliveryPhase.value, 'pair')
-  assert.equal(f.requests.find((a) => a.op === 'arm').method, 'window')
+  const armed = f.requests.find((a) => a.op === 'arm')
+  assert.equal(armed.method, 'window')
+  assert.equal(armed.sourceSession, 90)
   const pair = advance(advance(f.position(), 'h2e2'), 'h9g7')
   f.feed(pair)
   await waitFor(() => f.played.length === 1)
@@ -400,4 +320,79 @@ test('工作台实钟 · 完整报送且连续 51 帧原局面时停止主动取
   assert.equal(f.played[1].move, 'b0c2')
   assert(!c.waitingForChange.value)
   assert(c.armed.value)
+})
+
+test('查看帮助或日志、编辑参数草稿不会挡住两步连走与下一手', async (t) => {
+  const f = setup(t)
+  await f.connect()
+  const { link, s } = f.studio
+  await link.control.toggle()
+  s.modal = 'log'
+  await waitFor(() => f.played.length === 1)
+  s.modal = 'settings'
+  f.feed(advance(advance(f.position(), 'h2e2'), 'h9g7'))
+  s.modal = 'help'
+  await waitFor(() => f.played.length === 2)
+  assert(link.control.armed.value)
+  assert.equal(link.ui.bridged, 1)
+  assert.deepEqual(
+    f.played.map((v) => v.move),
+    ['h2e2', 'b0c2'],
+  )
+  s.modal = ''
+})
+
+test('重发在线、旧会话的告警和断开都不会打断当前手', async (t) => {
+  const f = setup(t)
+  await f.connect()
+  const { control, ui } = f.studio.link
+  await control.toggle()
+  window.onScanStatus({ state: 'live', label: '本地测试窗口', session: 90 })
+  window.onScanStatus({
+    state: 'warning',
+    message: '上一窗口延迟',
+    session: 85,
+  })
+  window.onScanStatus({ state: 'off', session: 89 })
+  assert.equal(ui.session, 90)
+  assert.equal(ui.phase, 'locked')
+  assert(control.armed.value)
+  await waitFor(() => f.played.length === 1)
+  assert.equal(f.played[0].move, 'h2e2')
+  window.onScanStatus({ state: 'off', session: 91 })
+  assert(!control.armed.value)
+})
+
+test('Windows · 窗口投递、续盘切换、跨两步和紧急停止相互独立', async (t) => {
+  const f = setup(t, {
+    handleInput: (a) => {
+      if (a.op === 'changeInput') return { ready: true }
+      if (a.op === 'seriesArm') return 'round'
+      if (a.op === 'seriesCheck') return { state: 'waiting' }
+    },
+  })
+  await f.connect()
+  const { link } = f.studio
+  link.series.state.plan = {
+    steps: [{ x: 0.4, y: 0.6 }],
+    delay: 900,
+    limit: 0,
+    any: true,
+    trigger: 'button',
+  }
+  await link.series.toggle()
+  await link.control.toggle()
+  await waitFor(() => f.played.length === 1)
+  assert(link.control.armed.value && link.series.state.armed)
+  assert.equal(f.requests.find((x) => x.op === 'arm').method, 'window')
+  assert.equal(f.requests.find((x) => x.op === 'seriesArm').method, 'window')
+  await link.series.chooseInput('series', 'direct')
+  assert.equal(link.ui.roundRoute, 'direct')
+  assert.equal(link.ui.route, 'window')
+  f.feed(advance(advance(f.position(), 'h2e2'), 'h9g7'))
+  await waitFor(() => f.played.length === 2)
+  assert.equal(f.played[1].move, 'b0c2')
+  assert(link.control.armed.value && link.series.state.armed)
+  f.studio.emergency()
+  assert(!link.control.armed.value && !link.series.state.armed)
 })

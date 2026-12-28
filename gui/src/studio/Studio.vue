@@ -1,5 +1,4 @@
 <script setup>
-import { windows } from '../native'
 import { provide, computed, onMounted, onUnmounted } from 'vue'
 import { useStudio } from './useStudio.js'
 import ContinueSetup from './ContinueSetup.vue'
@@ -11,12 +10,8 @@ import Dialogs from './Dialogs.vue'
 import Editor from './Editor.vue'
 import { team, modeTitle, darkCount, notation, side } from './position.js'
 import './studio.css'
-import MacDesk from './MacDesk.vue'
-import { useLayout } from './useLayout.js'
 const api = useStudio()
 provide('studio', api)
-const desk = windows ? null : useLayout(api)
-provide('desk', desk)
 const {
   s,
   prefs,
@@ -118,8 +113,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
 <template>
   <div
     class="studio"
-    :class="{ floating: s.compact, mac: !windows, contrast: prefs.contrast }"
-    :style="desk?.style"
+    :class="{ floating: s.compact, contrast: prefs.contrast }"
     lang="zh-CN"
     :data-theme="prefs.theme"
   >
@@ -154,7 +148,11 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
         <button class="icon" title="翻转" @click="s.flipped = !s.flipped">
           <i aria-hidden="true" class="mdi mdi-swap-vertical"></i>
         </button>
-        <button class="icon" title="恢复完整窗口 ⌘⇧M" @click="api.compact">
+        <button
+          class="icon"
+          title="恢复完整窗口 Ctrl+Shift+M"
+          @click="api.compact"
+        >
           <i aria-hidden="true" class="mdi mdi-arrow-expand"></i>
         </button>
       </div>
@@ -180,17 +178,15 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
             class="dot"
             :class="{ idle: ui.mode && ui.phase !== 'locked' }"
           ></span>
-          <span class="ellipsis" v-if="desk">{{ desk.task }}</span
-          ><b class="good" v-if="desk?.time">{{ desk.time }}</b>
-          <span class="ellipsis" v-else>{{
+          <span class="ellipsis">{{
             ui.mode
               ? link.control.armed.value
-                ? link.control.hint.value
-                : ui.message
+                ? link.control.shortHint.value
+                : link.brief.value
               : phase
           }}</span>
           <span class="spacer"></span
-          ><span v-if="ui.mode">{{ desk?.signal || ui.count + ' 枚' }}</span>
+          ><span v-if="ui.mode">{{ ui.count + ' 枚' }}</span>
         </div>
       </div>
       <div class="float-foot">
@@ -235,9 +231,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
         </button>
         <button
           class="small stop-all"
-          v-if="
-            !windows && (link.control.armed.value || link.series.state.armed)
-          "
+          v-if="link.control.armed.value || link.series.state.armed"
           @click="api.emergency"
         >
           急停
@@ -245,7 +239,6 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
         <button class="small" v-else @click="api.compact">展开</button>
       </div>
     </template>
-    <MacDesk v-else-if="!windows" />
     <template v-else>
       <header class="studio-top">
         <div class="identity">
@@ -270,7 +263,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
         <i class="divider"></i>
         <button
           class="tb"
-          title="新建棋局 ⌘N"
+          title="新建棋局 Ctrl+N"
           :disabled="!!s.editing"
           @click="openDialog('new')"
         >
@@ -278,13 +271,17 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
         </button>
         <button
           class="tb"
-          title="编辑局面 ⌘E"
+          title="编辑局面 Ctrl+E"
           :disabled="!!ui.mode || !!s.training || !!s.review || !!s.editing"
           @click="edit"
         >
           <i aria-hidden="true" class="mdi mdi-pencil-box-outline"></i>摆棋
         </button>
-        <button class="tb" title="翻转棋盘 ⌘F" @click="s.flipped = !s.flipped">
+        <button
+          class="tb"
+          title="翻转棋盘 Ctrl+F"
+          @click="s.flipped = !s.flipped"
+        >
           <i aria-hidden="true" class="mdi mdi-swap-vertical"></i>翻转
         </button>
         <button
@@ -303,7 +300,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
               @click="
                 ui.mode === 'live' ? (s.tab = 'link') : link.action('pick')
               "
-              title="选择游戏或投屏窗口 ⌘L"
+              title="选择游戏或投屏窗口 Ctrl+L"
             >
               <i
                 aria-hidden="true"
@@ -330,25 +327,25 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
           <div v-if="s.showTools === 'source'" class="menu">
             <button @click="link.action('pick')">
               <i aria-hidden="true" class="mdi mdi-monitor"></i>选择窗口<kbd
-                >⌘L</kbd
+                >Ctrl+L</kbd
               >
             </button>
             <button @click="link.action('photo')">
               <i aria-hidden="true" class="mdi mdi-image-outline"></i
-              >打开棋盘图片<kbd>⌘O</kbd>
+              >打开棋盘图片<kbd>Ctrl+O</kbd>
             </button>
             <button @click="link.action('clip')">
               <i aria-hidden="true" class="mdi mdi-clipboard-outline"></i
-              >识别剪贴板图片<kbd>⌘I</kbd>
+              >识别剪贴板图片<kbd>Ctrl+I</kbd>
             </button>
             <button v-if="ui.mode" class="danger" @click="action(link.stop)">
-              停止识别<kbd>⌘.</kbd>
+              停止识别<kbd>Ctrl+.</kbd>
             </button>
           </div>
         </div>
         <button
           class="icon"
-          title="悬浮棋盘 ⌘⇧M"
+          title="悬浮棋盘 Ctrl+Shift+M"
           :disabled="(!!locked && !ui.mode) || s.ai !== 'off' || !!s.preview"
           @click="api.compact"
         >
@@ -359,7 +356,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
         </button>
         <button
           class="icon"
-          title="参数与外观 ⌘,"
+          title="参数与外观 Ctrl+,"
           @click="openDialog('settings')"
         >
           <i aria-hidden="true" class="mdi mdi-cog-outline"></i>
@@ -373,8 +370,12 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
             <i aria-hidden="true" class="mdi mdi-dots-horizontal"></i>
           </button>
           <div v-if="s.showTools === 'more'" class="menu">
-            <button @click="openDialog('save')">保存与导出<kbd>⌘S</kbd></button>
-            <button @click="openDialog('import')">导入棋谱<kbd>⌘U</kbd></button>
+            <button @click="openDialog('save')">
+              保存与导出<kbd>Ctrl+S</kbd>
+            </button>
+            <button @click="openDialog('import')">
+              导入棋谱<kbd>Ctrl+U</kbd>
+            </button>
             <button @click="openDialog('fen')">输入 FEN</button>
             <button @click="action(api.copyFen)">复制 FEN</button>
             <button
@@ -391,9 +392,6 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
             <button @click="openDialog('book')">开局库</button>
             <button @click="openDialog('log')">引擎与连接记录</button>
             <button @click="openDialog('help')">快捷键与使用说明</button>
-            <button v-if="!windows" @click="openDialog('classic')">
-              经典揭棋界面
-            </button>
           </div>
         </div>
       </header>
@@ -500,7 +498,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
           </div>
           <div v-else-if="ui.mode" class="bottom-controls live">
             <span class="dot" :class="{ idle: ui.phase !== 'locked' }"></span>
-            <b :title="ui.detail" class="ellipsis">{{ ui.message }}</b>
+            <b :title="ui.detail" class="ellipsis">{{ link.brief.value }}</b>
             <span class="spacer"></span>
             <button v-if="ui.mode === 'live'" class="small" @click="link.pause">
               {{ ui.paused ? '继续跟随' : '暂停' }}
@@ -608,15 +606,21 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
           }}<span>{{ phase }}</span>
         </button>
         <i class="divider"></i>
-        <span v-if="ui.mode"
-          >{{ ui.label }} · {{ ui.method || ui.message }}</span
-        >
+        <span v-if="ui.mode">{{ ui.label }} · {{ link.brief.value }}</span>
         <span v-else class="ellipsis">{{ s.doc.title }}</span>
         <span class="spacer"></span>
         <span v-if="score && !s.training" :class="scoreTone(score)"
           >{{ score.mate ? desc : '我方得分 ' + desc
           }}<span v-if="score.depth"> · {{ score.depth }} 层</span></span
         >
+        <button
+          class="danger"
+          v-if="link.control.armed.value || link.series.state.armed"
+          title="Ctrl+Alt+."
+          @click="api.emergency"
+        >
+          急停
+        </button>
         <button @click="api.copyFen" title="复制当前局面">
           <i aria-hidden="true" class="mdi mdi-content-copy"></i>复制 FEN
         </button>

@@ -1,9 +1,5 @@
 <script setup>
-import RunControls from './RunControls.vue'
-import { windows } from '../native'
-import ControlStatus from './ControlStatus.vue'
 import AutoControls from './AutoControls.vue'
-import MovePreview from './MovePreview.vue'
 import EngineChoice from './EngineChoice.vue'
 import { inject, computed, ref } from 'vue'
 import { team, modeTitle, notation } from './position.js'
@@ -32,11 +28,6 @@ function selectProfile(e) {
   if (v) link.useProfile(v)
   else link.applyCrop([])
 }
-function changePlay(event) {
-  // 浏览器在 change 之前就切换了原生复选框。异步授权可能失败，视觉状态必须只跟随真实凭据。
-  event.currentTarget.checked = c.armed.value
-  link.series.manualPlay()
-}
 function confirmAndPlay() {
   if (!u.estimated || u.paused || c.arming.value || u.mode !== 'live') return
   const enabled = c.armed.value
@@ -60,7 +51,7 @@ function toggleAuto() {
         选择一个游戏或手机投屏窗口，露出完整棋盘。只读取所选窗口，不采集音频。
       </p>
       <button class="standard solid" @click="link.action('pick')">
-        选择窗口 <kbd>⌘L</kbd>
+        选择窗口 <kbd>Ctrl+L</kbd>
       </button>
       <div class="actions">
         <button class="standard" @click="link.action('photo')">
@@ -76,36 +67,23 @@ function toggleAuto() {
       <section class="summary source-card">
         <div class="row">
           <span class="dot" :class="{ idle: u.phase !== 'locked' }"></span
-          ><b class="ellipsis"
-            >{{ u.label }}{{ u.windowId ? ' · 窗口 ' + u.windowId : '' }}</b
-          >
+          ><b class="ellipsis">{{ u.label }}</b>
+          <span v-if="u.mode === 'live'" class="muted smalltext">{{
+            link.brief.value
+          }}</span>
           <span class="spacer"></span>
           <button class="textlink" @click="link.action('pick')">
             {{ u.mode === 'live' ? '换窗口' : '选择窗口' }}
           </button>
         </div>
-        <h3>{{ u.message }}</h3>
-        <p v-if="u.detail && (u.unclear > 3 || u.manual)" class="smalltext">
+        <h3 v-if="u.mode === 'image'">{{ u.message }}</h3>
+        <p
+          v-if="u.mode === 'image' && u.detail && (u.unclear > 3 || u.manual)"
+          class="smalltext"
+        >
           {{ u.detail }}
         </p>
-        <div class="metrics">
-          <span>{{ u.method || '定位中' }}</span
-          ><span
-            ><b>{{ u.count }}</b> 枚</span
-          ><span
-            ><b>{{ u.cost }}</b> ms</span
-          ><span
-            >补步 <b>{{ u.bridged }}</b></span
-          >
-        </div>
       </section>
-      <div class="note" v-if="u.weakCells.length">
-        <b>交点核对</b>
-        <p v-for="v in u.weakCells" :key="v.cell + v.kind">
-          {{ v.cell }} · {{ v.kind }} {{ v.first
-          }}{{ v.other ? ' / ' + v.other : '' }}
-        </p>
-      </div>
       <div class="row" v-if="u.pending">
         <button class="standard pale grow" @click="link.accept">
           确认按当前画面接入新棋谱
@@ -130,7 +108,7 @@ function toggleAuto() {
         <label class="switch"
           ><input
             type="checkbox"
-            :disabled="!windows && c.armed.value"
+            :disabled="c.armed.value"
             v-model="prefs.auto"
             @change="toggleAuto"
           /><span></span>自动分析</label
@@ -175,86 +153,18 @@ function toggleAuto() {
           <i aria-hidden="true" class="mdi mdi-chevron-right"></i>
         </button>
       </div>
-      <section class="group" v-if="u.mode === 'live'">
-        <div class="row spread">
-          <div class="row">
-            <b>我执</b>
-            <b :class="c.side.value === 'red' ? 'red' : ''">{{
-              c.side.value ? team(c.side.value) : '等待棋盘'
-            }}</b>
-            <span class="muted smalltext">原窗口下方</span>
-          </div>
-          <label class="switch"
-            ><input
-              type="checkbox"
-              :checked="c.armed.value"
-              :disabled="
-                c.arming.value || (!c.armed.value && !link.actionable.value)
-              "
-              @change="changePlay"
-            /><span></span
-            >{{
-              c.once.value
-                ? '仅本手'
-                : c.arming.value
-                  ? '正在开启…'
-                  : '自动走棋'
-            }}</label
-          >
-        </div>
-        <p
-          class="smalltext"
-          role="status"
-          :class="
-            c.waitingForReceipt.value ||
-            c.waitingForChange.value ||
-            c.needsPermission.value
-              ? 'danger'
-              : c.armed.value
-                ? 'good'
-                : 'muted'
-          "
-        >
-          {{ c.hint.value }}
-        </p>
-        <div v-if="!windows && c.waitingForChange.value" class="row spread">
-          <span class="smalltext muted">{{
-            c.receipt.value ? '实际走成后会自动继续' : '不会重复请求点击'
-          }}</span>
-          <button
-            class="textlink"
-            :disabled="c.posting() || !link.actionable.value || c.once.value"
-            @click="c.retryNow"
-          >
-            {{ c.receipt.value ? '确认本手未走' : '重新复核' }}
-          </button>
-        </div>
-        <button
-          v-if="!windows && (c.armed.value || link.series.state.armed)"
-          class="textlink"
-          @click="link.returnToSource"
-        >
-          将原窗口置前<i class="mdi mdi-open-in-new"></i>
-        </button>
-        <MovePreview v-if="!windows" />
-      </section>
-      <RunControls v-if="!windows && u.mode === 'live'" />
-      <AutoControls v-if="!windows && u.mode === 'live'" />
+      <AutoControls v-if="u.mode === 'live'" />
+
       <div class="actions">
         <button class="standard" @click="link.crop">框选棋盘</button>
         <button class="standard" @click="link.applyCrop([])">自动定位</button>
         <button class="standard" @click="link.clearAnchor">重新接入</button>
       </div>
     </template>
-    <RunControls v-if="!windows && !u.mode" />
+
     <section v-if="!u.mode" class="group">
-      <ControlStatus v-if="!windows" />
-      <p v-if="windows" class="smalltext muted">
-        选好窗口后可设置自动走棋，Ctrl+Alt+. 紧急停止。Windows
-        暂不支持自动续盘。
-      </p>
-      <p v-else class="smalltext muted">
-        选好窗口后，可在这里设置自动走棋和截图续盘。关闭界面或切换窗口时，两个开关都会关闭。
+      <p class="smalltext muted">
+        选好窗口后可分别设置自动走棋和截图续盘。按 Ctrl+Alt+. 同时急停。
       </p>
     </section>
     <section class="group">
@@ -306,10 +216,7 @@ function toggleAuto() {
           <i aria-hidden="true" class="mdi mdi-trash-can-outline"></i>
         </button>
       </div>
-      <label class="switch" v-if="u.mode && !windows"
-        ><input type="checkbox" v-model="u.bindClock" /><span></span
-        >保存时绑定当前步时</label
-      >
+
       <form
         v-if="u.mode"
         class="row"
@@ -338,6 +245,33 @@ function toggleAuto() {
       </p>
     </section>
     <Material v-if="u.locked && variant === 'jieqi'" />
+    <details class="group connection-details" v-if="u.mode">
+      <summary>连线详情</summary>
+      <p class="smalltext muted">
+        {{ u.method || '定位中' }} · {{ u.count }} 枚 · {{ u.cost }} ms · 补步
+        {{ u.bridged }}
+        {{ u.windowId ? ' · 窗口 ' + u.windowId : '' }}
+      </p>
+      <p v-if="u.detail" class="smalltext">{{ u.detail }}</p>
+      <p class="smalltext" v-for="v in u.weakCells" :key="v.cell + v.kind">
+        {{ v.cell }} · {{ v.kind }} {{ v.first
+        }}{{ v.other ? ' / ' + v.other : '' }}
+      </p>
+      <template v-if="u.mode === 'live'">
+        <p class="smalltext" v-if="c.armed.value">{{ c.hint.value }}</p>
+        <p class="smalltext" v-if="link.series.state.armed">
+          {{ link.series.state.reason }}
+        </p>
+        <button
+          v-if="c.armed.value && c.waitingForChange.value"
+          class="small"
+          :disabled="c.posting() || !link.actionable.value || c.once.value"
+          @click="c.retryNow"
+        >
+          {{ c.receipt.value ? '确认本手未走' : '重新同步' }}
+        </button>
+      </template>
+    </details>
     <details class="group" v-if="u.mode !== 'image'">
       <summary>
         本机采样

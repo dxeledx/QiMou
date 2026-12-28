@@ -100,6 +100,7 @@ def check(host):
         set_number("深度搜索用时上限", "1")
         set_number("搜索深度", "37")
         set_number("线程数", str(expected_threads))
+        set_number("置换表内存", "1024")
         apply()
         wait(lambda: prefs().get("depth") == 37 and prefs().get("threads") == expected_threads)
         open_settings()
@@ -108,6 +109,7 @@ def check(host):
           threads: document.querySelector('.dialog input[aria-label="线程数"]').value
         }))()"""))
         assert prefs()["depthSeconds"] == 1
+        assert prefs()["hash"] == 1024
         assert w.evaluate_js("""document.querySelector('[aria-label="深度搜索用时上限"]').value""") == "1"
         assert saved == {"depth": "37", "threads": str(expected_threads)}, saved
         apply()
@@ -116,6 +118,7 @@ def check(host):
         # manually entered depth is used as the search limit.
         w.run_js("window.onStudyAction(5)")
         wait(lambda: f"setoption name Threads value {expected_threads}" in sent)
+        wait(lambda: "setoption name Hash value 1024" in sent)
         wait(lambda: "go depth 37" in sent)
         wait(lambda: deadlines and w.evaluate_js("!!document.querySelector('.variations .variation')"))
         assert len(deadlines) == 1 and .85 <= deadlines[0] < 1.8, deadlines

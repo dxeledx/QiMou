@@ -2,6 +2,11 @@ import { reactive, watch, onMounted, onUnmounted } from 'vue'
 import { loadValue, saveValue } from './library.js'
 import { clampInteger } from './hardware.js'
 
+// 只读日志、帮助及尚未应用的参数草稿不改变实际棋盘，不应让后台的两种操作失去调度。
+export function blocksInput(name) {
+  return !!name && !['log', 'help', 'settings'].includes(name)
+}
+
 // 方案可保留，执行授权只对本次已选窗口生效。换窗、暂停、换棋种和紧急停止都取消队列。
 export function useSeries({
   native,
@@ -31,10 +36,8 @@ export function useSeries({
     triggered: false,
     checkingButton: false,
     settling: false,
-    diagnostic: null,
     selecting: -1,
-    phoneChoices: [],
-    phoneRounds: false,
+    changing: '',
     checking: false,
   })
   let loadedSlot = ''
@@ -43,6 +46,8 @@ export function useSeries({
     roundTag = 0,
     timer = 0,
     polling = false,
+    pendingMatchAt = null,
+    lastButton = 0,
     firstMissing = 0
   const slot = () =>
     ['rounds', ui.label, variant.value, ui.currentProfile || 'default'].join(
@@ -73,6 +78,7 @@ export function useSeries({
     state.triggered = false
     state.checkingButton = false
     polling = false
+    pendingMatchAt = null
     firstMissing = 0
     state.settling = false
     if (had && alsoNative) native('seriesStop').catch(() => {})
@@ -80,7 +86,6 @@ export function useSeries({
   function load() {
     stop()
     loadedSlot = slot()
-    state.phoneRounds = false
     const obj = loadValue(loadedSlot, null)
     state.plan =
       Array.isArray(obj?.steps) && obj.steps.length > 0 && obj.steps.length <= 6
@@ -102,46 +107,6 @@ export function useSeries({
     state.clicked = []
     state.shot = null
     state.testing = []
-  }
-  async function check(prompt = false) {
-    try {
-      state.diagnostic = await native(
-        prompt ? 'controlRequest' : 'controlState',
-        { method: state.diagnostic?.accessibility ? 'mouse' : ui.route },
-      )
-      const ok =
-        ui.route === 'ax'
-          ? state.diagnostic.accessibility
-          : state.diagnostic.post
-      if (
-        ok &&
-        control.needsPermission.value &&
-        !control.armed.value &&
-        !control.arming.value
-      )
-        control.off('控制权限已生效，请手动开启自动走棋')
-    } catch (e) {
-      notify(e.message || String(e), true)
-    }
-  }
-  async function phoneList() {
-    if (state.checking) return
-    const session = ui.session
-    ui.device = ''
-    state.phoneChoices = []
-    state.checking = true
-    try {
-      const devices = await native('androidDevices')
-      if (session !== ui.session || ui.route !== 'adb') return
-      if (!Array.isArray(devices) || !devices.length)
-        throw Error('未检测到已授权的安卓设备，请检查数据线和 USB 调试授权')
-      state.phoneChoices = devices
-      if (devices.length === 1) ui.device = devices[0].serial
-    } catch (e) {
-      notify(e.message || String(e), true)
-    } finally {
-      state.checking = false
-    }
   }
   async function refreshShot() {
     if (state.busy) return
@@ -295,24 +260,20 @@ export function useSeries({
       stop('已关闭续盘')
       return
     }
+    if (state.changing === 'series') return
     if (!state.plan?.steps?.length) return setup()
-    const phone = ui.route === 'adb' && state.phoneRounds
-    if (phone && !ui.device) {
-      state.reason = '请先检测并选择已授权的安卓设备'
-      return
-    }
     const request = ++epoch
     state.arming = true
     try {
       const reply = await native('seriesArm', {
         ...copy(state.plan),
         session: ui.session,
-        // 只有明确选择兼容鼠标时才发送系统级点击。控件和手机投屏的续盘默认也绑定原窗口。
-        method: phone ? 'adb' : ui.route === 'mouse' ? 'mouse' : 'window',
-        serial: phone ? ui.device : '',
+        // 续盘的方式只由自己的选择器指定，不继承走棋的鼠标或设备授权。
+        method: ui.roundRoute || 'window',
       })
       if (!reply || request !== epoch) {
-        if (request !== epoch) native('seriesStop').catch(() => {})
+        if (request !== epoch && reply)
+          native('seriesStop', { key: reply }).catch(() => {})
         return
       }
       key = reply
@@ -332,7 +293,6 @@ export function useSeries({
     } catch (e) {
       if (request === epoch) {
         stop(e.message || String(e))
-        await check()
       }
     }
   }
@@ -371,6 +331,7 @@ export function useSeries({
     const changed = state.clicked.length > 0
     state.triggered = false
     state.checkingButton = false
+    pendingMatchAt = null
     state.awaiting = false
     state.clicked = []
     firstMissing = 0
@@ -384,12 +345,18 @@ export function useSeries({
     return control.toggle()
   }
   async function poll() {
+    // 单帧疑似按钮只有短期优先权。鼠标忙、缺帧或连续未命中不能永久拦住走棋。
+    if (pendingMatchAt !== null && performance.now() - pendingMatchAt > 2500) {
+      pendingMatchAt = null
+      state.checkingButton = false
+    }
     if (
+      state.changing === 'series' ||
       !state.armed ||
       state.arming ||
       state.settling ||
       polling ||
-      s.modal ||
+      blocksInput(s.modal) ||
       ui.paused ||
       ui.mode !== 'live' ||
       !key
@@ -442,6 +409,11 @@ export function useSeries({
       })
       if (old !== key || tag !== roundTag || !state.armed) return
       if (res.state === 'idle') return
+      if (res.state === 'confirming') {
+        if (pendingMatchAt === null || lastButton !== res.button)
+          pendingMatchAt = performance.now()
+        lastButton = res.button
+      } else pendingMatchAt = null
       state.checkingButton = res.state === 'confirming'
       if (res.state === 'clicked') {
         state.triggered = true
@@ -477,9 +449,6 @@ export function useSeries({
     if (side === 'mine') return bottom
     return ['red', 'black'].includes(side) ? side : ''
   }
-  function activated() {
-    if (state.diagnostic) check()
-  }
   watch(
     () => ui.phase,
     (phase) => {
@@ -489,24 +458,72 @@ export function useSeries({
       }
     },
   )
-  watch(
-    () => ui.session,
-    () => {
-      state.phoneChoices = []
-    },
-  )
   watch(() => [ui.session, ui.currentProfile, variant.value, ui.label], load, {
     flush: 'sync',
   })
+  // 偏好按应用和棋种分开保存；每次选择窗口仍重新授权，绝不持久化设备、按键或点击凭据。
+  const methodSlot = () => ['input', ui.label, variant.value].join(':')
+  const methods = ['window', 'direct', 'mouse']
   watch(
-    () => ui.route,
+    () => [ui.session, ui.label, variant.value],
     () => {
-      if (state.armed || state.arming) stop('控制方式变化，已停止续盘')
-      control.off()
-      state.phoneRounds = false
-      if (ui.route !== 'adb') check()
+      if (
+        ui.mode !== 'live' ||
+        !ui.label ||
+        !ui.roundRoute ||
+        control.armed.value ||
+        state.armed
+      )
+        return
+      const saved = loadValue(methodSlot(), {})
+      ui.route = methods.includes(saved?.move) ? saved.move : 'window'
+      ui.roundRoute = methods.includes(saved?.series) ? saved.series : 'window'
     },
   )
+  async function chooseInput(channel, method) {
+    const round = channel === 'series'
+    const field = round ? 'roundRoute' : 'route'
+    if (
+      (!round && channel !== 'move') ||
+      !methods.includes(method) ||
+      state.changing ||
+      ui[field] === method
+    )
+      return
+    const session = ui.session
+    const active = round ? state.armed : control.armed.value
+    if (round ? state.arming : control.arming?.value) return
+    state.changing = channel
+    try {
+      if (session !== ui.session) return
+      const serial = ''
+      if (active) {
+        const old = key
+        const result = round
+          ? await native('changeInput', { channel, method, serial, key: old })
+          : await control.changeInput(method, serial)
+        if (session !== ui.session || (round && old !== key)) return
+        if (!result?.ready) {
+          if (result?.busy) notify('正在完成一次点击，请稍后切换')
+          return
+        }
+        if (round) {
+          state.checkingButton = false
+          pendingMatchAt = null
+          if (!state.triggered) state.reason = '正在检测续盘按钮'
+        }
+      }
+      ui[field] = method
+      saveValue(methodSlot(), { move: ui.route, series: ui.roundRoute })
+      if (!round) control.wake?.('route')
+      else if (!state.armed) state.reason = ''
+    } catch (err) {
+      if (session === ui.session)
+        notify(err.message || '本次切换未完成，已保留原方式', true)
+    } finally {
+      state.changing = ''
+    }
+  }
   // 对话框期间不触发目标。只有实际更换来源、改变权限或明确停止才解除本次续盘意图。
   watch(
     () => ui.paused,
@@ -516,20 +533,17 @@ export function useSeries({
   )
   onMounted(() => {
     window.onSeriesOff = (reason) => stop(reason, false)
-    window.addEventListener('focus', activated)
     timer = setInterval(poll, 550)
   })
   onUnmounted(() => {
     clearInterval(timer)
     stop()
     delete window.onSeriesOff
-    window.removeEventListener('focus', activated)
   })
   return {
     state,
     manualPlay,
-    phoneList,
-    check,
+    chooseInput,
     refreshShot,
     setup,
     mark,

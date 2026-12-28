@@ -13,6 +13,7 @@ export function useWindowPlay({
   record = () => {},
   trace = () => {},
   identity = null,
+  sourceSession = null,
   revalidate = null,
   game,
   engine,
@@ -28,10 +29,9 @@ export function useWindowPlay({
   stable,
   gap = () => 210,
   route = () => 'window',
-  device = () => '',
-  // 工作台支持跨局保留开关。Mac 两个入口均可使用独立的单手回执协议。
+  // 工作台支持跨局保留开关。两个平台均可使用独立的单手回执协议。
   resilient = false,
-  macRecovery = resilient,
+  boundedRecovery = resilient,
   allowLanding = () => true,
   checkingButton = () => false,
 }) {
@@ -52,6 +52,7 @@ export function useWindowPlay({
     landings = ref(0),
     held = ref(false),
     arming = ref(false),
+    changingInput = ref(false),
     message = ref(''),
     needsPermission = ref(false),
     waitingForReceipt = ref(false),
@@ -76,8 +77,14 @@ export function useWindowPlay({
     recovery = null,
     proofBlock = '',
     frameWakeUsed = false,
+    earlyWindow = false,
+    usedEarlyWindow = false,
+    cleanSample = null,
+    passiveUsed = false,
+    passiveSequence = 0,
     resumeAttempts = 0,
     rebindAttempts = 0,
+    rebuiltForPly = false,
     recheckedFen = ''
   function stage(value, extra = {}) {
     status.value = value
@@ -122,20 +129,43 @@ export function useWindowPlay({
     if (message.value) return message.value
     if (mode.value !== 'live') return '选择游戏或投屏窗口后开启'
     if (!armed.value && !canArm.value) return '请先确认棋盘和当前行棋方'
-    if (!armed.value)
-      return route() === 'adb'
-        ? '先在下方选择安卓设备，再开启触控'
-        : route() === 'window'
-          ? '定向操作所选窗口下方一方，不移动鼠标'
-          : '自动操作原窗口下方一方，请确保游戏窗口可见'
+    if (!armed.value) return '操作所选窗口下方一方，不移动鼠标'
     if (receipt.value) return '已发送着法，等待投屏确认'
     return turn.value === side.value ? '正在等待引擎推荐着法' : '等待对方走棋'
+  })
+  // 界面仅呈现当前任务和需要用户处理的异常，取帧过程留在连线详情。
+  const shortHint = computed(() => {
+    if (needsPermission.value) return '请检查控制权限'
+    if (arming.value) return '正在开启'
+    if (!armed.value) {
+      if (message.value && message.value !== '自动走棋已关闭')
+        return message.value
+      return canArm.value ? '已就绪' : '等待棋盘和轮次'
+    }
+    if (waitingForChange.value && receipt.value)
+      return '落子未生效，请检查目标窗口'
+    if (held.value && waitNext) return '等待新局'
+    if (waitingForChange.value && proofBlock === 'window')
+      return '等待目标窗口恢复'
+    if (waitingForChange.value && proofBlock === 'engine')
+      return '等待引擎重新就绪'
+    if (waitingForChange.value) return '等待清晰画面'
+    if (receipt.value || sending.value) return '正在走棋'
+    if (held.value || !allowed.value) return '正在同步'
+    return turn.value !== side.value
+      ? '等待对方走棋'
+      : engine.isThinking.value
+        ? '我方思考'
+        : '准备走棋'
   })
   function clearRetry() {
     clearTimeout(retryTimer)
     retryTimer = retryLevel = 0
     proofBlock = ''
     frameWakeUsed = false
+    earlyWindow = usedEarlyWindow = passiveUsed = false
+    cleanSample = null
+    passiveSequence = 0
     waitingForChange.value = false
   }
   function clearReceipt() {
@@ -156,13 +186,23 @@ export function useWindowPlay({
     stage('等待变化', { reason })
     message.value = reason + ' · 条件恢复后继续'
     record(message.value)
+    // 宿主确认恢复的消息有可能先于上一轮异步返回。只消费一次提前到达的通知，
+    // 等 finally 解开 busy 后重试，避免本手停在一个永远收不到第二次通知的状态。
+    if (block === 'window' && earlyWindow && !usedEarlyWindow) {
+      earlyWindow = false
+      usedEarlyWindow = true
+      const current = generation
+      queueMicrotask(() => {
+        if (current === generation && proofBlock === 'window') wake('window')
+      })
+    }
   }
   // 复核预算按真实手次计算。监督计时器和重复画面不能自己恢复预算。
   function retryProof(reason, block = 'frame') {
-    if (!resilient && !macRecovery) return off(reason)
+    if (!resilient && !boundedRecovery) return off(reason)
     if (!armed.value || held.value || expected || retryTimer || proofBlock)
       return
-    if (macRecovery && retryLevel >= proofBackoff.length)
+    if (boundedRecovery && retryLevel >= proofBackoff.length)
       return park(reason, block)
     const at = generation
     retries.value++
@@ -179,7 +219,17 @@ export function useWindowPlay({
   // 窗口重新可见、恢复焦点或有效画面恢复才唤醒。普通同盘新帧仅允许额外唤醒一次，
   // 防止 12 Hz 的动画或时钟刷新把复核退避变成持续轮询。
   function wake(cause) {
-    if (!macRecovery || !armed.value) return
+    if (cause === 'route' && !armed.value && !arming.value) {
+      message.value = ''
+      needsPermission.value = false
+      return
+    }
+    if (!boundedRecovery || !armed.value) return
+    if (cause === 'route' && !expected) {
+      if (held.value) retryResume()
+      else tryMove(engine.bestMove.value)
+      return
+    }
     if (expected) {
       const job = recovery
       if (
@@ -196,12 +246,30 @@ export function useWindowPlay({
       }
       return
     }
-    if (!proofBlock || posting || busy) return
+    if (!proofBlock || posting || busy) {
+      if (
+        cause === 'window' &&
+        !usedEarlyWindow &&
+        (busy || binding || retryTimer || resumeTimer)
+      )
+        earlyWindow = true
+      return
+    }
     if (cause === 'frame') {
       if (proofBlock !== 'frame' || frameWakeUsed) return
       frameWakeUsed = true
     } else if (cause !== 'window' && cause !== 'ready') return
-    if (proofBlock === 'window' && cause !== 'window') return
+    if (
+      proofBlock === 'window' &&
+      cause !== 'window' &&
+      !(cause === 'ready' && route() !== 'mouse')
+    )
+      return
+    if (proofBlock === 'engine') {
+      if (cause === 'frame') return
+      rebindAttempts = 0
+      engine.invalidate?.()
+    }
     if (cause !== 'frame') {
       retryLevel = resumeAttempts = 0
       frameWakeUsed = false
@@ -212,8 +280,66 @@ export function useWindowPlay({
     else if (engine.bestMove.value) tryMove(engine.bestMove.value)
     else analyse('recover')
   }
-  // 已发送两个点或投递状态未知的手绝不走这条路径。只有宿主明确漏发终点，
-  // 并且两个独立新帧都确认仍选中原棋子、棋盘和轮次不变，才允许补一次终点。
+  // 用尽主动取帧预算后不再轮询。若普通跟随流在之后自然提供两张独立清晰画面，
+  // 可用后到的一帧发起一次严格识别；失败也不能让取帧驱动自己反复检查。
+  function observeCleanFrame(sequence, age = 0) {
+    if (
+      !boundedRecovery ||
+      !armed.value ||
+      passiveUsed ||
+      !frameWakeUsed ||
+      proofBlock !== 'frame' ||
+      !Number.isSafeInteger(sequence) ||
+      sequence < 1 ||
+      age > 480 ||
+      !allowed.value ||
+      !sameFrame() ||
+      held.value ||
+      expected ||
+      busy ||
+      posting ||
+      checkingButton() ||
+      turn.value !== side.value ||
+      !engine.bestMove.value
+    )
+      return
+    const now = performance.now()
+    if (!cleanSample || now - cleanSample.at > 2800) {
+      cleanSample = { sequence, at: now }
+      return
+    }
+    if (sequence <= cleanSample.sequence || now - cleanSample.at < 180) return
+    passiveUsed = true
+    passiveSequence = sequence
+    proofBlock = ''
+    waitingForChange.value = false
+    tryMove(engine.bestMove.value)
+  }
+  // 两点均已发出时，仅接受原生跟随流明确看到同一手原子仍选中的信号。
+  // 没有该信号时，超时、同盘和引擎重复回招都不能重启落点补偿。
+  function observeSelection(hand) {
+    const job = recovery
+    if (
+      !boundedRecovery ||
+      !job ||
+      !hand ||
+      hand !== job.request.hand ||
+      job.partial ||
+      job.corrected ||
+      job.observed ||
+      once.value ||
+      !armed.value ||
+      job.session !== generation ||
+      performance.now() - job.at >= 10000
+    )
+      return
+    job.observed = true
+    job.partial = true
+    job.probes = 0
+    deliveryPhase.value = 'source'
+    scheduleLanding(job)
+  }
+  // 起点与落点之间中断，或目标实际仍选中起点时，须两张独立新帧均支持相同棋盘。
   function scheduleLanding(job) {
     if (
       landingTimer ||
@@ -284,6 +410,7 @@ export function useWindowPlay({
         if (!live()) return
         if (result?.retired || result?.landed) job.partial = false
         if (result?.landed) {
+          job.corrected = true
           landings.value++
           deliveryPhase.value = 'pair'
           waitingForChange.value = false
@@ -310,7 +437,7 @@ export function useWindowPlay({
   function awaitReceipt(session, move, since = submittedAt) {
     receipt.value = move
     stage('等待回读')
-    if (macRecovery) {
+    if (boundedRecovery) {
       // 单一时钟管理主动回读，结束后仅消费跟随器的新证据。延迟的合法着法仍可继续下一手。
       let index = 0
       const next = () => {
@@ -380,9 +507,11 @@ export function useWindowPlay({
     binding = waitNext = newGame = focusOnResume = false
     held.value = false
     resumeAttempts = rebindAttempts = 0
+    rebuiltForPly = false
     recheckedFen = ''
     armed.value = false
     arming.value = false
+    changingInput.value = false
     key = ''
     busy = false
     clearRetry()
@@ -440,7 +569,7 @@ export function useWindowPlay({
         focusOnResume = false
         if (ack?.waiting) {
           const reason = ack.reason || '等待游戏窗口恢复'
-          if (macRecovery && ++resumeAttempts >= 3) {
+          if (boundedRecovery && ++resumeAttempts >= 3) {
             park(reason, 'window')
             return
           }
@@ -506,6 +635,7 @@ export function useWindowPlay({
     submitted = null
     recheckedFen = ''
     resumeAttempts = rebindAttempts = 0
+    rebuiltForPly = false
     if (!armed.value) return
     newGame = true
     focusOnResume = false
@@ -525,7 +655,7 @@ export function useWindowPlay({
   // 没有可信回执时保持原有防重。用户确认客户端既没走也没选子后，才允许按当前局面重新搜索。
   function retryNow() {
     if (
-      !macRecovery ||
+      !boundedRecovery ||
       !armed.value ||
       once.value ||
       !waitingForChange.value ||
@@ -538,6 +668,7 @@ export function useWindowPlay({
       return
     if (!expected) {
       rebindAttempts = 0
+      rebuiltForPly = false
       wake('window')
       return
     }
@@ -567,15 +698,47 @@ export function useWindowPlay({
     engine.invalidate?.()
     hold('已确认本手未走，正在重新核对', false, true)
   }
+  async function changeInput(method, serial) {
+    if (
+      !armed.value ||
+      arming.value ||
+      changingInput.value ||
+      posting ||
+      recovery?.reviewing ||
+      (recovery?.partial && !waitingForChange.value)
+    )
+      return { busy: true }
+    const token = key
+    changingInput.value = true
+    try {
+      const result = await native('changeInput', {
+        channel: 'move',
+        key: token,
+        method,
+        serial,
+      })
+      if (!armed.value || key !== token) return null
+      if (result?.ready) {
+        // 已经发过的动作不跨路径重放。未执行的着法保留引擎结果，重新申请当前路径的凭据。
+        if (recovery) {
+          recovery.partial = false
+          recovery.corrected = true
+        }
+        if (!expected) {
+          clearRetry()
+          resumeAttempts = rebindAttempts = 0
+        }
+      }
+      return result
+    } finally {
+      if (key === token) changingInput.value = false
+    }
+  }
   async function toggle(single = null) {
     // 只有已显示给用户确认的正式着法能进入单步模式。模板监听器传入的 DOM 事件不算提交请求。
     if (!single?.task) single = null
     if (armed.value || arming.value) {
       off('自动走棋已关闭')
-      return
-    }
-    if (route() === 'adb' && !device()) {
-      message.value = '请先检测并选择已授权的安卓设备'
       return
     }
     if (!canArm.value || !sameFrame()) {
@@ -591,9 +754,11 @@ export function useWindowPlay({
     needsPermission.value = false
     try {
       const result = await native('arm', {
+        ...(boundedRecovery && sourceSession
+          ? { sourceSession: sourceSession() }
+          : {}),
         side: side.value,
         method: route(),
-        serial: route() === 'adb' ? device() : '',
       })
       if (generation !== attempt) return
       if ((!allowed.value || !sameFrame()) && !resilient) {
@@ -659,6 +824,7 @@ export function useWindowPlay({
     }
     clearRetry()
     rebindAttempts = 0
+    rebuiltForPly = false
     const first = moves?.[0]
     if (
       !first ||
@@ -670,7 +836,9 @@ export function useWindowPlay({
     }
     if (expected) {
       if (first.uci !== expected || turn.value !== side.value) {
-        if (resilient && waitingForReceipt.value) {
+        // 工作台的 changed 只接收跟随器已经按棋规确认的完整路径。
+        // 提前手动走了另一着也应同步，不能把已落地的旧推荐继续当成当前手。
+        if (resilient && (boundedRecovery || waitingForReceipt.value)) {
           submitted = null
           hold('已确认不同的合法着法，正在同步', false, true)
         } else off('投屏着法与预期不符，请核对棋盘')
@@ -691,6 +859,7 @@ export function useWindowPlay({
   async function tryMove(move) {
     if (
       !move ||
+      changingInput.value ||
       !armed.value ||
       held.value ||
       turn.value !== side.value ||
@@ -720,6 +889,7 @@ export function useWindowPlay({
     const valid = () =>
       session === generation &&
       armed.value &&
+      !changingInput.value &&
       !held.value &&
       (auto.value || once.value) &&
       (!ticket ||
@@ -778,7 +948,15 @@ export function useWindowPlay({
           return
         }
         // 只在选子前重取画面。窗口授权中止会返回错误，短时失焦则等待原窗口再次可见。
-        proof = await native('recheck', { key, move, fen, task: ticket?.task })
+        const frame = passiveSequence
+        passiveSequence = 0
+        proof = await native('recheck', {
+          key,
+          move,
+          fen,
+          task: ticket?.task,
+          ...(frame ? { passiveSequence: frame } : {}),
+        })
         if (session !== generation) return
         if (proof?.sent) {
           expected = move
@@ -790,8 +968,19 @@ export function useWindowPlay({
         }
         if (proof?.retry) {
           if (proof.rebind && resilient) {
-            if (macRecovery && ++rebindAttempts > 2)
+            if (boundedRecovery && ++rebindAttempts > 2) {
+              // 同一盘面连续拒绝凭据，说明界面和引擎可能还持有不同的会话。
+              // 仅在一手尚未发出任何点击时重建一次，不能形成无限重启与重新搜索。
+              if (engine.reconnect && !rebuiltForPly && !once.value) {
+                rebuiltForPly = true
+                rebindAttempts = 0
+                engine.invalidate?.()
+                hold('正在重新连接引擎')
+                engine.reconnect()
+                return
+              }
               return park('等待引擎与最新盘面一致', 'engine')
+            }
             engine.invalidate?.()
             hold('引擎着法已过期，正在重新分析')
             return
@@ -867,7 +1056,7 @@ export function useWindowPlay({
       clearRetry()
       rebindAttempts = 0
       deliveryPhase.value = delivery?.partial ? 'source' : 'pair'
-      if (macRecovery && delivery?.hand) {
+      if (boundedRecovery && delivery?.hand) {
         recovery = {
           id: attempt.id,
           session,
@@ -931,6 +1120,7 @@ export function useWindowPlay({
   watch(
     () => engine.isEngineLoaded.value,
     (ok) => {
+      if (ok && armed.value && proofBlock === 'engine') wake('ready')
       if (!ok && armed.value) {
         if (resilient) hold('引擎重连中，恢复后自动复核')
         else off('引擎已断开')
@@ -946,14 +1136,14 @@ export function useWindowPlay({
       off('原窗口上下方已换，走棋已停止')
   })
   window.onMoveDisabled = (reason) => off(reason)
-  if (macRecovery)
+  if (boundedRecovery)
     window.onMoveReady = (info) => {
       if (info?.key && info.key === key) wake('window')
     }
   onUnmounted(() => {
     off()
     delete window.onMoveDisabled
-    if (macRecovery) delete window.onMoveReady
+    if (boundedRecovery) delete window.onMoveReady
   })
   return {
     side,
@@ -971,8 +1161,11 @@ export function useWindowPlay({
     beginRound,
     confirmTurn,
     arming,
+    changingInput,
+    changeInput,
     allowed,
     hint,
+    shortHint,
     needsPermission,
     waitingForReceipt,
     waitingForChange,
@@ -982,6 +1175,8 @@ export function useWindowPlay({
     off,
     toggle,
     changed,
+    observeSelection,
+    observeCleanFrame,
     expectedMove: () => expected,
     expectedForFollow: () => (waitingForReceipt.value ? '' : expected),
     posting: () => !!posting,
