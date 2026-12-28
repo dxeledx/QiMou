@@ -1095,3 +1095,120 @@ for (const kind of [
     assert.equal(s.calls.filter((k) => k === 'play').length, 1)
   })
 }
+
+test('复核错过一次被动恢复，连续可信实盘恢复后本手仍能落地', async (t) => {
+  const tick = playClock(t)
+  let ok = false,
+    n = 0
+  const f = fixture(t, {
+    recheck: ({ passiveSequence }) => {
+      n++
+      if (!ok) return { retry: true, waiting: true, block: 'frame' }
+      assert(passiveSequence >= 40)
+      return { ticket: 'checked', frame: picture(start) }
+    },
+    retry: () => true,
+  })
+  await f.play.toggle()
+  await f.suggest('h7h9')
+  const feed = async (seq, view = f.state.value, age = 114) => {
+    await tick(275)
+    f.play.wake('frame')
+    f.play.observeCleanFrame(seq, age, view)
+    f.play.recover()
+  }
+  for (let i = 1; i <= 30; i++) await feed(i)
+  assert(f.play.waitingForChange.value)
+  assert(n <= 9)
+  const stalled = n
+  ok = true
+  await tick(4200)
+  for (let i = 31; i < 36; i++)
+    await feed(i, { ...f.state.value, manualReview: true })
+  for (let i = 36; i < 40; i++) await feed(i, f.state.value, 2900)
+  assert.equal(n, stalled)
+  for (let i = 40; i <= 62; i++) await feed(i)
+  assert.deepEqual(f.sent, ['h7h9'])
+  assert(!f.play.waitingForChange.value)
+  assert.equal(f.calls.filter((x) => x === 'play').length, 1)
+})
+test('窗口可用通知丢失后，靠新帧恢复绑定，旧帧和非当前局面无效', async (t) => {
+  const tick = playClock(t)
+  let ready = false
+  const f = fixture(t, {
+    resumeMove: () => (ready ? { ready: true } : { waiting: true }),
+  })
+  await f.play.toggle()
+  f.play.hold('暂时不可用')
+  await tick(6200)
+  assert(f.play.held.value)
+  ready = true
+  for (let i = 0; i < 6; i++) {
+    f.play.observeCleanFrame(3, 100, f.state.value)
+    await tick(240)
+  }
+  assert(f.play.held.value)
+  for (let i = 5; i < 13; i++) {
+    f.play.observeCleanFrame(i, 100, f.state.value)
+    await tick(240)
+  }
+  assert(!f.play.held.value)
+  await f.suggest('h7h9')
+  assert.deepEqual(f.sent, ['h7h9'])
+})
+test('两点投递后识别暂时中断，画面恢复可完成唯一一次慢速补走', async (t) => {
+  const tick = playClock(t)
+  let ready = false,
+    n = 0
+  const f = fixture(t, {
+    play: () => ({ phase: 'pair', hand: 'still', inspect: true }),
+    reviewHand: () =>
+      ready
+        ? {
+            unchanged: true,
+            frame: picture(start),
+            sequence: ++n,
+            permit: 'slow',
+          }
+        : { waiting: true },
+    retry: () => true,
+    closeHand: () => true,
+    landHand: (d) => ({ landed: d.repeatPair, retired: true }),
+  })
+  await f.play.toggle()
+  await f.suggest('h7h9')
+  await tick(8100)
+  assert(f.play.waitingForChange.value)
+  assert.equal(f.play.landings.value, 0)
+  ready = true
+  for (let i = 1; i <= 50; i++) {
+    f.play.observeCleanFrame(i, 124, f.state.value)
+    await tick(250)
+  }
+  assert.equal(f.play.landings.value, 1)
+  assert.equal(f.calls.filter((v) => v === 'play').length, 1)
+  assert.equal(f.calls.filter((v) => v === 'landHand').length, 1)
+  assert(f.play.armed.value)
+})
+
+test('复核未返回时释放只读等待，迟到凭据不能造成第二次点击', async (t) => {
+  const tick = playClock(t)
+  let late,
+    attempts = 0
+  const f = fixture(t, {
+    recheck: () =>
+      ++attempts === 1
+        ? new Promise((resolve) => {
+            late = resolve
+          })
+        : { ticket: 'checked', frame: picture(start) },
+    retry: () => true,
+  })
+  await f.play.toggle()
+  await f.suggest('h7h9')
+  await tick(2500)
+  assert.deepEqual(f.sent, ['h7h9'])
+  late({ ticket: 'stale', frame: picture(start) })
+  await tick(6500)
+  assert.deepEqual(f.sent, ['h7h9'])
+})

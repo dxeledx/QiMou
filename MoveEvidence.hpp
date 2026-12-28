@@ -156,7 +156,7 @@ static bool changedUnderMove(const Board &before,const Board &now,int origin,int
     int epoch,checks;
     double started,lastStamp,firstVote,pairedAt;
     CGRect bounds;
-    NSDictionary *frame;
+    NSDictionary *frame,*originFrame;
     MoveEvidence::Board baseline,seen;
 }
 @end

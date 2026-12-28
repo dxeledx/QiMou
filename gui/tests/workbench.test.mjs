@@ -505,3 +505,31 @@ test('申请期间关闭开关，迟到的授权不重启走棋', async (t) => {
   await delay(100)
   assert(!c.enabled.value && !f.played.length)
 })
+
+test('工作台 · 复核全部失败后，原盘一直不动，新鲜的跟随画面仍能恢复一次投递', async (t) => {
+  let ready = false,
+    probes = 0
+  const f = setup(t, {
+    handleInput(a) {
+      if (a.op === 'recheck' && !ready) {
+        probes++
+        return { retry: true, waiting: true, block: 'frame' }
+      }
+    },
+  })
+  const c = f.studio.link.control
+  await f.connect()
+  await c.toggle()
+  const feed = setInterval(() => f.feed(undefined, 1), 85)
+  t.after(() => clearInterval(feed))
+  await waitFor(() => probes >= 6, 5500)
+  assert.equal(f.played.length, 0)
+  ready = true
+  await waitFor(() => f.played.length === 1, 5200)
+  assert.equal(f.played[0].move, 'h2e2')
+  assert(!c.waitingForChange.value)
+  assert(c.armed.value)
+  f.push('h2e2')
+  await waitFor(() => !c.expectedMove())
+  assert.equal(f.played.length, 1)
+})

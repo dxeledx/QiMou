@@ -152,7 +152,8 @@ export function useLink({
     if (!ui.locked) return ui.unclear >= 5 ? '请检查棋盘范围' : '定位棋盘'
     if (!ui.known || ui.estimated) return '请选择行棋方'
     if (ui.pending) return '棋盘已变化'
-    if (ui.unclear >= 5) return '等待清晰画面'
+    if (ui.unclear >= 5)
+      return control.armed.value ? '正在重取棋盘' : '等待清晰画面'
     return '跟随中'
   })
   const actionable = computed(
@@ -261,6 +262,7 @@ export function useLink({
     ui.pending = null
     ui.unclear = 0
     ui.phase = soft || vision.manualReview ? 'soft' : 'locked'
+    if (soft || vision.manualReview) control.resetSamples()
     ui.stable = performance.now()
     ui.count = vision.count
     ui.message = !ui.known
@@ -306,6 +308,7 @@ export function useLink({
     if (!waitStart) waitStart = now
     const delay = now - waitStart
     ui.phase = kind === 'covered' ? 'covered' : 'settling'
+    control.resetSamples()
     ui.unclear++
     ui.detail = message
     if (kind === 'covered') {
@@ -569,8 +572,7 @@ export function useLink({
       event('棋盘方向已更新')
     } else if (outcome.kind === 'same') {
       const resume = ui.phase !== 'locked' || outcome.inventory
-      if (!soft && (state.value?.uncertain || state.value?.manualReview))
-        state.value = v
+      if (!soft && !v.manualReview && !v.lifted && !v.uncertain) state.value = v
       locked(v, soft)
       // 原局面复原不清空评分或不断打断搜索。
       if (
@@ -618,6 +620,7 @@ export function useLink({
     const signalRestored = ui.blockedSeq !== null || ui.phase === 'lost'
     const geometryChanged =
       frame.geometry != null && ui.geometry !== frame.geometry
+    if (signalRestored || geometryChanged) control.resetSamples()
     ui.windowId = frame.window || 0
     ui.geometry = frame.geometry || 0
     ui.age = Math.max(0, +frame.age || 0)
@@ -630,6 +633,7 @@ export function useLink({
       if (!recheck) pending('等待独立新帧', frame)
       return
     }
+    if (!frame.cached && ui.age <= 740) lastPhysical = performance.now()
     if (!frame.cached && frame.selectedHand)
       control.observeSelection(frame.selectedHand)
     ui.latestSeq = frame.sequence || 0
@@ -769,6 +773,12 @@ export function useLink({
       }
     }
     if (!frame.cached && ui.mode === 'live' && actionable.value) {
+      if (
+        !control.waitingForChange.value &&
+        !control.expectedMove() &&
+        !control.held.value
+      )
+        emptyProbes = refreshAfter = 0
       control.wake(geometryChanged || signalRestored ? 'ready' : 'frame')
       if (
         !v.uncertain &&
@@ -777,7 +787,8 @@ export function useLink({
         !v.review &&
         result.kind === 'same'
       )
-        control.observeCleanFrame(frame.sequence, ui.age)
+        control.observeCleanFrame(frame.sequence, ui.age, v)
+      else control.resetSamples()
     }
   }
   function resetState() {
@@ -802,6 +813,7 @@ export function useLink({
     ui.windowId = ui.geometry = ui.duplicates = ui.age = 0
     ui.weakCells = []
     ui.latestSeq = 0
+    lastPhysical = refreshAfter = emptyProbes = 0
     ui.blockedSeq = null
     ui.lastSample = null
     ui.detail = ''
@@ -1164,6 +1176,9 @@ export function useLink({
       notify(ok ? '已在本机保留本帧错例' : '暂时无法保存，请等画面更新', !ok)
     })
   }
+  let lastPhysical = 0,
+    refreshAfter = 0,
+    emptyProbes = 0
   let supervision = 0,
     lastProbe = 0,
     lastContext = '',
@@ -1185,6 +1200,29 @@ export function useLink({
       !['settling', 'soft', 'lost', 'covered', 'searching'].includes(ui.phase)
     )
       return
+    // 空闲信号不能当作独立画面。仅在本手未完成且跟随帧停滞时催取原窗口的
+    // 新画面。不在这里重发点击或重复启动引擎。
+    const now = performance.now()
+    if (
+      control.armed.value &&
+      prefs.auto &&
+      !series.state.triggered &&
+      !ui.estimated &&
+      ui.known &&
+      !gameResult.value &&
+      ui.phase !== 'covered' &&
+      !recheck &&
+      (control.needsFreshFrame() ||
+        (!control.expectedMove() &&
+          pos.value.turn === control.side.value &&
+          ['settling', 'soft', 'lost'].includes(ui.phase))) &&
+      now - lastPhysical > 1550 &&
+      now >= refreshAfter
+    ) {
+      refreshAfter = now + [1800, 3400, 6000, 9500][Math.min(3, emptyProbes++)]
+      native('retry', { session: ui.session, stalled: true }).catch(() => {})
+      return
+    }
     if (!actionable.value || series.state.triggered) {
       if (control.expectedMove() || ui.phase === 'lost') return
       const context = [

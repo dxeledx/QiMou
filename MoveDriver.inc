@@ -128,7 +128,7 @@
     verifiedKey=nil;verifiedFrame=nil;verifiedBoard.reset();inputBlocker=nil;
     if([inputRoute isEqual:@"adb"]){[self checkPhone:a bounds:bounds reply:reply];return;}
     // 普通路径只使用请求之后的完整新帧。自发恢复只接受搜索完成之后由原共享流
-    // 采集的同一序号，且须重新执行严格推理，不能把预览、缓存或前端坐标当作证据。
+    // 采集的该序号或更新的图像，尚须重新执行严格推理，不能把预览、缓存或前端坐标当作证据。
     WindowFrameReply check=^(CGImageRef img,double captured){
         if(inputToken!=self->inputEpoch.load()||token!=self->version.load() || ![self boundToEngine:a]){
             reply(@{@"retry":@YES,@"reason":@"正在等待棋盘稳定"},nil);return;
@@ -163,8 +163,8 @@
         });
     };
     const NSUInteger sequence=[a[@"passiveSequence"]unsignedIntegerValue];
-    if(sequence&&sequence==captureSequence&&latest&&!suspended&&lastCapture>=earliestAction&&
-       CACurrentMediaTime()-lastCapture<.48&&engineSession&&[self usesWindowEvents]){
+    if(sequence&&sequence<=captureSequence&&latest&&!suspended&&lastCapture>=earliestAction&&
+       CACurrentMediaTime()-lastCapture<.48&&engineSession&&([self usesWindowEvents]||[inputRoute isEqual:@"mouse"])){
         check(latest,lastCapture);
     }else [self nextWindowFrame:check];
 }
@@ -286,7 +286,7 @@
     hand->token=NSUUID.UUID.UUIDString;
     hand->fen=lastFen;hand->move=lastBest;hand->task=searchTask;
     hand->flipped=[a[@"flipped"]boolValue];hand->session=sourceSession;
-    hand->frame=startingFrame;
+    hand->originFrame=hand->frame=startingFrame;
     hand->baseline=verifiedBoard;verifiedBoard.reset();
     hand->started=CACurrentMediaTime();hand->sourceOnly=YES;hand->bounds=rect;
     currentHand=hand;

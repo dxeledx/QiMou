@@ -588,6 +588,27 @@ typedef void (^Reply)(id,NSString *);
     if(armedKey)inputBlocker=@"window";
     if(!studioControl&&!engineSession&&armedKey)[self cancelMove:@"投屏暂时不可用"];
 }
+// 空闲画面下限频从原共享流索取一对独立像素，不复制历史截图、不另开录屏。
+-(void)recoverStillBoard:(NSDictionary *)a {
+    if(!stream||!armedKey||paused||!mirrorConfig||!selectedFilter||waitingFrame||inputInFlight||
+       repairing||seriesDelivering||[a[@"session"]unsignedIntegerValue]!=sourceSession||
+       CGRectIsEmpty(visibleBounds(mirrorID,mirrorPID)))return;
+    if(suspended||!latest || CACurrentMediaTime()-lastCapture>1.5){
+        [stream updateContentFilter:selectedFilter completionHandler:^(NSError *error){}];
+    }
+    // 第一张可能只恢复了窗口绑定，第二张需由采集系统重新送达。
+    const NSUInteger session=sourceSession;
+    NSString *key=armedKey;
+    forceScan=YES;
+    [self retryScan];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1080*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if(session!=self->sourceSession||![self->armedKey isEqual:key]||self->paused||
+           self->inputInFlight||self->seriesDelivering||self->waitingFrame||self->suspended||
+           (self->lastCapture>0&&CACurrentMediaTime()-self->lastCapture<.2))return;
+        self->forceScan=YES;
+        [self retryScan];
+    });
+}
 -(void)retryScan {
     if(!stream || paused || !latest || waitingFrame || inputInFlight || seriesDelivering ||
        (matchAt&&CACurrentMediaTime()-matchAt<2.5))return;
@@ -849,7 +870,10 @@ typedef void (^Reply)(id,NSString *);
     else if([op isEqual:@"photo"])[self openImage:nil];
     else if([op isEqual:@"clip"])[self pasteImage:nil];
     else if([op isEqual:@"end"])[self endScan:nil];
-    else if([op isEqual:@"retry"])[self retryScan];
+    else if([op isEqual:@"retry"]){
+        if([a[@"stalled"]boolValue])[self recoverStillBoard:a];
+        else [self retryScan];
+    }
     else if([op isEqual:@"reader"]){
         NSInteger next=[a[@"skin"] integerValue];
         NSInteger hz=[a[@"hz"] integerValue];

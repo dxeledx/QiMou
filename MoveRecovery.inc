@@ -18,7 +18,7 @@
 -(NSString*)selectedHandInFrame:(CGImageRef)image result:(NSDictionary*)frame time:(double)time {
     QMMoveHand *h=currentHand;
     if(!h||h->sourceOnly||h->consumed||h->selectionObserved||!h->baseline||
-       !h->pairedAt||time<h->pairedAt+.6||time-h->started>=10||CACurrentMediaTime()-time>.85||
+       !h->pairedAt||time<h->pairedAt+.6||time-h->started>=19.5||CACurrentMediaTime()-time>.85||
        !h->audit||![postedFen isEqual:h->fen]||h->session!=sourceSession||
        !armedKey||moveHeld||paused||suspended||inputInFlight)return nil;
     const int from=MoveEvidence::squareIndex(h->move,h->flipped);
@@ -38,11 +38,11 @@
            !inputInFlight&&!seriesDelivering&&(!matchAt||CACurrentMediaTime()-matchAt>=2.5)&&
            engine.running&&[lastFen isEqual:h->fen]&&[lastBest isEqual:h->move]&&
            (!engineSession||([searchArm isEqual:armedKey]&&[searchTask isEqual:h->task]&&[searchRole isEqual:@"move"]))&&
-           ![self inputUnavailable]&&CACurrentMediaTime()-h->started<12;
+           ![self inputUnavailable]&&CACurrentMediaTime()-h->started<22;
 }
 -(void)reviewHand:(NSDictionary*)a reply:(Reply)reply {
     QMMoveHand *h=currentHand;
-    if(![self ownsHand:h options:a]||(!h->sourceOnly&&!h->selectionObserved&&!h->audit)||h->consumed||h->checks>=5){
+    if(![self ownsHand:h options:a]||(!h->sourceOnly&&!h->selectionObserved&&!h->audit)||h->consumed||h->checks>=9){
         reply(@{@"retired":@YES},nil);return;
     }
     NSString *access=[self inputError:inputRoute];
@@ -53,9 +53,12 @@
         h->votes=0;h->permit=nil;reply(@{@"waiting":@YES},nil);return;
     }
     h->reviewing=YES;h->permit=nil;h->checks++;
+    const auto baseline=h->baseline;
+    NSDictionary *reference=h->originFrame;
     const int epoch=inputEpoch.load(),scanVersion=version.load();
     CGRect region=manual;NSInteger reader=skin;
-    [self nextWindowFrame:^(CGImageRef image,double stamp){
+    // 帧号和时间戳必须都比上一票更新。缩略图、旧缓存与重复解码不提供第二票。
+    WindowFrameReply inspect=^(CGImageRef image,double stamp){
         if(!image||![self ownsHand:h options:a]||![self mayLand:h]||
            epoch!=self->inputEpoch.load()||scanVersion!=self->version.load()||
            stamp<=h->lastStamp||self->captureSequence<=h->sequence){
@@ -72,6 +75,11 @@
                         fresh=scanFrame(*self->detector,img,region,reader,true);
                 }catch(const std::exception &e){fresh=nil;}
                 auto next=MoveEvidence::capture(img,fresh);
+                // 两帧的模型拟合坐标即使只漂移一两个像素，直接比较也可能误判为整盘变化。
+                // 独立确认新网格与旧网格一致后，在原有像素位置重新采样；点击仍用最新坐标。
+                if(reference && MoveEvidence::sameGrid(baseline,next) &&
+                   CGSizeEqualToSize(baseline->imageSize,next->imageSize))
+                    next=MoveEvidence::capture(img,reference);
                 asyncMain(^{
                     h->reviewing=NO;
                     if(!next||![self ownsHand:h options:a]||![self mayLand:h]||
@@ -103,7 +111,11 @@
                 });
             }
         });
-    }];
+    };
+    const double now=CACurrentMediaTime();
+    if(h->audit&&latest&&captureSequence>h->sequence&&lastCapture>h->pairedAt+.58&&
+       lastCapture>h->lastStamp+.16&&now-lastCapture<.30)inspect(latest,lastCapture);
+    else [self nextWindowFrame:inspect];
 }
 -(void)landHand:(NSDictionary*)a reply:(Reply)reply {
     QMMoveHand *h=currentHand;
@@ -124,7 +136,7 @@
     }
     if(captureSequence!=h->sequence){
         int originIndex=MoveEvidence::squareIndex(h->move,h->flipped);
-        auto last=MoveEvidence::capture(latest,h->frame);
+        auto last=MoveEvidence::capture(latest,h->originFrame?:h->frame);
         const int dest=MoveEvidence::squareIndex(h->move,h->flipped,2);
         const bool valid=h->repeatPair?MoveEvidence::unchanged(h->baseline,last,originIndex,dest,h->frame):
             MoveEvidence::selected(h->baseline,last,originIndex,true);
@@ -152,12 +164,12 @@
                 [self->postedFen isEqual:h->fen]&&![self ensureWindow:h->bounds taps:pair]&&
                 CACurrentMediaTime()-h->lastStamp<1.3;
             if(ok){
-                auto latestBoard=MoveEvidence::capture(self->latest,h->frame);
+                auto latestBoard=MoveEvidence::capture(self->latest,h->originFrame?:h->frame);
                 ok=!MoveEvidence::changedUnderMove(h->baseline,latestBoard,
                     MoveEvidence::squareIndex(h->move,h->flipped),MoveEvidence::squareIndex(h->move,h->flipped,2))&&
                     postWindowClick(pair.destination,self->mirrorID,self->mirrorPID,h->bounds,background,70);
             }
-            h->seen.reset();h->baseline.reset();h->frame=nil;
+            h->seen.reset();h->baseline.reset();h->originFrame=h->frame=nil;
             reply(@{@"landed":@(ok),@"retired":@YES},nil);
         });
         return;
@@ -168,6 +180,6 @@
     if(sent){
         ++inputSequence;h->sourceOnly=NO;postedFen=h->fen;
     }
-    h->seen.reset();h->baseline.reset();h->frame=nil;
+    h->seen.reset();h->baseline.reset();h->originFrame=h->frame=nil;
     reply(@{@"landed":@(sent),@"retired":@YES},nil);
 }

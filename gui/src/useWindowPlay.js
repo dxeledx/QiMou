@@ -84,10 +84,37 @@ export function useWindowPlay({
     cleanSample = null,
     passiveUsed = false,
     passiveSequence = 0,
+    nextSignal = 0,
+    signalFailures = 0,
+    lastSignalSeq = 0,
     resumeAttempts = 0,
     rebindAttempts = 0,
     rebuiltForPly = false,
     recheckedFen = ''
+  // 取帧和复核只读。超时的旧回复不允许签发点击，按下/松开命令绝不按这个规则重试。
+  async function readEvidence(op, data) {
+    if (!boundedRecovery) return native(op, data)
+    let timer
+    try {
+      return await Promise.race([
+        native(op, data),
+        new Promise((resolve) => {
+          timer = setTimeout(
+            () =>
+              resolve({
+                retry: true,
+                waiting: true,
+                block: 'frame',
+                reason: '原窗口取帧超时',
+              }),
+            route() === 'adb' ? 6300 : 2150,
+          )
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   function stage(value, extra = {}) {
     status.value = value
     trace(value, { ...extra })
@@ -168,9 +195,11 @@ export function useWindowPlay({
       return '等待目标窗口恢复'
     if (waitingForChange.value && proofBlock === 'engine')
       return '等待引擎重新就绪'
-    if (waitingForChange.value) return '等待清晰画面'
+    if (waitingForChange.value) return '尚未点击 · 正在重取棋盘'
     if (receipt.value || sending.value) return '正在走棋'
-    if (held.value || !allowed.value) return '正在同步'
+    if (held.value) return '正在恢复本局走棋'
+    if (!engine.isEngineLoaded.value) return '等待引擎就绪'
+    if (!allowed.value) return '核对当前棋盘'
     return turn.value !== side.value
       ? '等待对方走棋'
       : engine.isThinking.value
@@ -184,7 +213,7 @@ export function useWindowPlay({
     frameWakeUsed = false
     earlyWindow = usedEarlyWindow = passiveUsed = false
     cleanSample = null
-    passiveSequence = 0
+    passiveSequence = nextSignal = signalFailures = lastSignalSeq = 0
     waitingForChange.value = false
   }
   function clearReceipt() {
@@ -201,6 +230,7 @@ export function useWindowPlay({
   }
   function park(reason, block) {
     proofBlock = block
+    cleanSample = null
     waitingForChange.value = true
     stage('等待变化', { reason })
     message.value = reason + ' · 条件恢复后继续'
@@ -253,7 +283,7 @@ export function useWindowPlay({
       const job = recovery
       if (
         (cause === 'window' || cause === 'ready') &&
-        job?.partial &&
+        (job?.partial || job?.audit) &&
         job.interrupted &&
         !job.reopened &&
         performance.now() - job.at < 10000
@@ -299,40 +329,104 @@ export function useWindowPlay({
     else if (engine.bestMove.value) tryMove(engine.bestMove.value)
     else analyse('recover')
   }
-  // 用尽主动取帧预算后不再轮询。若普通跟随流在之后自然提供两张独立清晰画面，
-  // 可用后到的一帧发起一次严格识别；失败也不能让取帧驱动自己反复检查。
-  function observeCleanFrame(sequence, age = 0) {
+  // 没点过、暂停绑定和已投递是三个阶段。独立的新画面只能唤醒对应阶段，
+  // 不能把未收到回执当成没点过。定时器、缓存和重复帧不能提供此证据。
+  function resetSamples() {
+    cleanSample = null
+  }
+  function observeCleanFrame(sequence, age = 0, view = null) {
+    const job = recovery
+    const now = performance.now()
+    const resume = proofBlock === 'window' && route() !== 'ax'
+    const check = proofBlock === 'frame' && frameWakeUsed
+    const audit =
+      expected &&
+      job &&
+      !job.corrected &&
+      !job.reopened &&
+      (job.partial || job.audit) &&
+      !job.reviewing &&
+      !landingTimer &&
+      job.probes >= landingBackoff.length &&
+      now - job.at < 19500
     if (
       !boundedRecovery ||
       !armed.value ||
-      passiveUsed ||
-      !frameWakeUsed ||
-      proofBlock !== 'frame' ||
+      once.value ||
       !Number.isSafeInteger(sequence) ||
       sequence < 1 ||
-      age > 480 ||
+      sequence <= lastSignalSeq ||
+      !Number.isFinite(age) ||
+      age < 0 ||
+      age > (view ? 740 : 480) ||
       !allowed.value ||
       !sameFrame() ||
-      held.value ||
-      expected ||
       busy ||
+      binding ||
       posting ||
+      changingInput.value ||
       checkingButton() ||
-      turn.value !== side.value ||
-      !engine.bestMove.value
-    )
-      return
-    const now = performance.now()
-    if (!cleanSample || now - cleanSample.at > 2800) {
-      cleanSample = { sequence, at: now }
+      (view &&
+        (view.uncertain ||
+          view.review ||
+          view.lifted ||
+          view.manualReview ||
+          view.board !== state.value?.board ||
+          view.flipped !== state.value?.flipped))
+    ) {
+      // 过期或重复的传输包只忽略，不能抹掉仍在有效期内的首张独立样本。
+      if (view && sequence > lastSignalSeq && age <= 740) resetSamples()
       return
     }
-    if (sequence <= cleanSample.sequence || now - cleanSample.at < 180) return
+    if (expected ? !audit : !(resume || check)) return
+    // 首次补救后必须有真实解码结果和递增帧号，不能只有时钟或序号在变。
+    if (
+      (!view && (passiveUsed || resume || audit)) ||
+      now < nextSignal ||
+      (!held.value && turn.value !== side.value)
+    )
+      return
+    lastSignalSeq = sequence
+    const outline = [
+      generation,
+      identity?.(),
+      game.generateFen(),
+      expected,
+      route(),
+      proofBlock,
+    ].join('|')
+    if (
+      !cleanSample ||
+      cleanSample.outline !== outline ||
+      now - cleanSample.at > 2800
+    ) {
+      cleanSample = { outline, at: now }
+      return
+    }
+    if (now - cleanSample.at < 180) return
+    resetSamples()
+    if (audit) {
+      job.reopened = true
+      job.probes = 0
+      job.vote(null)
+      job.recovered = true
+      trace('画面恢复后复核原手')
+      scheduleLanding(job)
+      return
+    }
+    // 连续失败逐级退避。不清除发送锁，也不靠复核结果发起下一轮自查。
+    nextSignal = now + [1400, 2600, 4800, 8000][Math.min(3, signalFailures++)]
     passiveUsed = true
-    passiveSequence = sequence
     proofBlock = ''
     waitingForChange.value = false
-    tryMove(engine.bestMove.value)
+    if (held.value) {
+      trace('新帧恢复窗口绑定')
+      retryResume(0)
+    } else if (engine.bestMove.value) {
+      passiveSequence = sequence
+      trace('新帧重取落子凭据')
+      tryMove(engine.bestMove.value)
+    } else analyse('recover')
   }
   // 观察到原子仍被选中时，优先补终点。该手不再允许从起点重试。
   function observeSelection(hand) {
@@ -348,7 +442,7 @@ export function useWindowPlay({
       once.value ||
       !armed.value ||
       job.session !== generation ||
-      performance.now() - job.at >= 10000
+      performance.now() - job.at >= 19500
     )
       return
     job.observed = true
@@ -370,7 +464,7 @@ export function useWindowPlay({
       job.reviewing ||
       (!job.partial && !job.audit) ||
       job.probes >= landingBackoff.length ||
-      performance.now() - job.at >= 12000
+      performance.now() - job.at >= 22000
     )
       return
     const live = () =>
@@ -404,7 +498,7 @@ export function useWindowPlay({
         job.reviewing = true
         try {
           landingChecks.value++
-          const evidence = await native('reviewHand', job.request)
+          const evidence = await readEvidence('reviewHand', job.request)
           if (!live()) return
           trace(evidence?.unchanged ? '核对未响应' : '核对选中状态', {
             attempt: job.probes,
@@ -469,7 +563,9 @@ export function useWindowPlay({
           if (live()) scheduleLanding(job)
         }
       },
-      job.audit && !job.probes ? 1400 : landingBackoff[job.probes],
+      job.audit && !job.probes && !job.recovered
+        ? 1400
+        : landingBackoff[job.probes],
     )
   }
   function awaitReceipt(session, move, since = submittedAt) {
@@ -1011,7 +1107,7 @@ export function useWindowPlay({
       const recheckAt = performance.now()
       stage('复核中', { task: ticket?.task })
       message.value = '正在复核投屏中的棋盘…'
-      // 短暂字形分歧允许再取得一帧。两次复核都在首次点击前，实际落子从不重发。
+      // 短暂字形分歧允许在首次点击前重取证据。被动恢复只消费一次新画面。
       let proof, fresh
       for (let attempt = 0; attempt < 2; attempt++) {
         if (attempt) {
@@ -1026,7 +1122,7 @@ export function useWindowPlay({
         // 只在选子前重取画面。窗口授权中止会返回错误，短时失焦则等待原窗口再次可见。
         const frame = passiveSequence
         passiveSequence = 0
-        proof = await native('recheck', {
+        proof = await readEvidence('recheck', {
           key,
           move,
           fen,
@@ -1061,7 +1157,7 @@ export function useWindowPlay({
             hold('引擎着法已过期，正在重新分析')
             return
           }
-          if (attempt === 1 || proof.waiting) {
+          if (attempt === 1 || proof.waiting || frame) {
             retryProof(proof.reason || '暂时没有清晰新帧', proof.block)
             return
           }
@@ -1268,6 +1364,24 @@ export function useWindowPlay({
     changed,
     observeSelection,
     observeCleanFrame,
+    resetSamples,
+    needsFreshFrame: () =>
+      armed.value &&
+      !once.value &&
+      !waitNext &&
+      !posting &&
+      !busy &&
+      !binding &&
+      !checkingButton() &&
+      !changingInput.value &&
+      (expected
+        ? recovery &&
+          !recovery.corrected &&
+          (recovery.audit || recovery.partial) &&
+          !recovery.reviewing &&
+          !landingTimer &&
+          performance.now() - recovery.at < 19500
+        : held.value || proofBlock === 'frame' || proofBlock === 'window'),
     expectedMove: () => expected,
     expectedForFollow: () => (waitingForReceipt.value ? '' : expected),
     posting: () => !!posting,
