@@ -55,14 +55,18 @@ def check(host):
               el.value = '{model}'
               el.dispatchEvent(new Event('change', {{bubbles:true}}))
             }})()""")
-            # 拆棋现在持续搜索。等当前引擎真正开始计算，再用工作台收招。
-            time.sleep(.55)
-            if not (host.engine.profile and host.engine.profile.model == model and host.moves.searching):
-                w.run_js("window.onStudyAction(5)")
+            # 模型切换时启动/握手也显示停止按钮。只在界面明确待命时启动一次，
+            # 不能按固定延时翻转开关，否则较慢的启动会被测试自身取消。
             print("Checking", model, flush=True)
-            wait(lambda: host.engine.profile and host.engine.profile.model == model and host.moves.searching)
-            time.sleep(.45)
-            w.run_js("window.onStudyAction(17)")
+            w.run_js("""(() => {
+              const b=document.querySelector('.desktop-analysis .actions .solid')
+              if(b && b.innerText.trim()==='开始分析' && !b.disabled)b.click()
+            })()""")
+            wait(lambda: host.engine.profile and host.engine.profile.model == model
+                 and (host.moves.searching or host.moves.best))
+            time.sleep(.6)
+            if host.moves.searching:
+                w.run_js("window.onStudyAction(17)")
             wait(lambda: host.moves.best and js("!!document.querySelector('.play-one')"))
             print(model, host.moves.best, host.moves.fen, flush=True)
         w.run_js("""(() => {
