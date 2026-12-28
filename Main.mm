@@ -115,7 +115,7 @@ typedef void (^Reply)(id,NSString *);
     NSDictionary *verifiedFrame;
     CGRect verifiedBounds;
     double verifiedTime;
-    BOOL acceptingBest,moveHeld,studioControl;
+    BOOL acceptingBest,moveHeld,studioControl,pendingPlay;
     dispatch_queue_t sampleQueue;
     NSMutableArray *sampleFrames,*recentSamples;
     NSUInteger sampleIndex,sampleCount,sampleEpoch;
@@ -789,7 +789,14 @@ typedef void (^Reply)(id,NSString *);
         return;
     }
     if([op isEqual:@"changeInput"]){[self changeInput:a reply:reply];return;}
-    if([op isEqual:@"arm"]){[self arm:a reply:reply];return;}
+    if([op isEqual:@"pendingPlay"]){
+        // 只预留急停入口。没有目标窗口、着法和一次性许可时，不能产生任何点击。
+        pendingPlay=[a[@"enabled"]boolValue];
+        if(pendingPlay&&![self reservePanic]){pendingPlay=NO;reply(nil,@"急停快捷键已被占用");return;}
+        if(!pendingPlay)[self releasePanic];
+        reply(@YES,nil);return;
+    }
+    if([op isEqual:@"arm"]){pendingPlay=NO;[self arm:a reply:reply];return;}
     if([op isEqual:@"holdMove"]||[op isEqual:@"resumeMove"]){
         [self changeRound:op options:a reply:reply];return;
     }

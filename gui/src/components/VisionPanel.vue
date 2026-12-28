@@ -97,17 +97,16 @@
         >暗子池按可见信息估算，可在下方校正</small
       >
     </template>
-    <div class="move-block" v-if="mode !== 'image'">
+    <div class="move-block">
       <div class="v-turn">
         <span>我执 · {{ side ? (side === 'red' ? '红方' : '黑方') : '等待棋盘' }}（原窗口下方）</span>
         <button
           class="move-toggle"
           role="switch"
-          :aria-checked="armed"
-          :disabled="(selecting || !allowed) && !armed && !arming"
-          @click="toggle"
+          :aria-checked="enabled"
+          @click="request"
         >
-          自动走棋 <i :class="{ lit: armed }"></i>
+          自动走棋 <i :class="{ lit: enabled }"></i>
         </button>
       </div>
       <div class="play-hint" :class="{ playing: armed }">
@@ -119,7 +118,7 @@
           重新核对
         </button>
       </div>
-      <div class="panic" v-if="armed">
+      <div class="panic" v-if="enabled">
         全局急停 <kbd>{{ '⌃' }}</kbd> <kbd>{{ '⌥' }}</kbd> <kbd>.</kbd>　{{ '窗口定向 · 不移动鼠标' }}
       </div>
     </div>
@@ -207,11 +206,12 @@ const {
   side,
   armed,
   arming,
-  allowed,
+  enabled,
+  queued,
+  request,
   hint,
   needsPermission,
   off,
-  toggle,
   changed,
   wake,
   waitingForChange,
@@ -652,7 +652,7 @@ function status(e) {
   lastSample.value = null
   lastSaved = ''
   stableKey = ''
-  off()
+  if (!queued.value || e.state === 'off') off()
   if (e.state === 'warning') {
     prior = ''
     halt()
@@ -676,7 +676,7 @@ function status(e) {
 async function togglePause() {
   observed = null
   cancelWait()
-  off()
+  if (!paused.value || !queued.value) off()
   paused.value = !paused.value
   await native('pause', { value: paused.value })
   if (paused.value) {

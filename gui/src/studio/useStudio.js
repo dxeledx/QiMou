@@ -1,3 +1,4 @@
+import { checkPolicy } from './perpetual.js'
 import { scoreFor, labelScore } from '../scoreView.js'
 import { computed, reactive, watch, onMounted, onUnmounted } from 'vue'
 import { native } from '../native'
@@ -187,7 +188,12 @@ export function useStudio() {
   const current = computed(() => s.doc.nodes[s.doc.cursor])
   const line = computed(() => lineOf(s.doc))
   const activePos = computed(() => s.editing || s.preview?.p || pos.value)
-  const book = computed(() => sources.rows.value)
+  const policy = computed(() => checkPolicy(s.doc))
+  const book = computed(() =>
+    sources.rows.value.filter(
+      (row) => !policy.value.blocked.includes(row.move),
+    ),
+  )
   function commitBanks(next, title) {
     if (!saveValue('books-v3', next)) {
       notify('开局库容量不足，本次写入已取消', true)
@@ -673,6 +679,14 @@ export function useStudio() {
         : readPlan(prefs)
 
     Object.assign(settings, extra)
+    // 以当前棋谱路径约束引擎根节点。限定搜索与防长将求交，空集不能退回无限制搜索。
+    const restriction = policy.value
+    if (restriction.only) {
+      const chosen = extra.only ? [extra.only].flat() : restriction.only
+      settings.only = chosen.filter((m) => restriction.only.includes(m))
+      if (!settings.only.length) return notify('该着会重复长将，请选择其他着法')
+      trace('避开长将', { count: restriction.blocked.length })
+    }
     if (decision) settings.hand = sessionKey() + '|' + anchored()
     s.analysisFilter = !!extra.only
     s.analysisMode = extra.only
@@ -688,7 +702,7 @@ export function useStudio() {
     // 本地局面库只参与独立的分析或本地电脑对局。托管、后台预测和有限制的搜索必须取得
     // 当前任务的真实引擎回执，否则会绕开步时限制，并使原生层无法核对落子凭据。
     const cacheable =
-      !extra.only &&
+      !settings.only &&
       !decision &&
       !link.control.armed.value &&
       !link.control.arming.value &&
@@ -835,6 +849,7 @@ export function useStudio() {
       s.analysisMode = '后台思考'
       link.event('后台思考 · 预计 ' + label)
       const result = engine.search(next.p, {
+        only: checkPolicy(s.doc, next.move).only,
         mode: 'infinite',
         role: 'forecast',
         pv: 1,
@@ -1236,6 +1251,11 @@ export function useStudio() {
       p = pos.value
     if (!legal(p, from, to)) return notify('当前局面已变化，未执行这步棋', true)
     if (s.training) return testMove(uci)
+    if (policy.value.blocked.includes(uci)) {
+      if (source !== 'manual' || s.ai !== 'off')
+        return notify('请变招，避免单方长将')
+      notify('这一步将重复将军，实战请变招')
+    }
     let reveal = revealed,
       capture = captured
     const dark = hidden(p.cells[from]),
@@ -1901,7 +1921,8 @@ export function useStudio() {
     closeDialog()
     saveValue('timing:' + variant.value, timePlan(prefs))
     if (reader) link.syncReader()
-    if (!prefs.auto) link.control.off('自动分析已关闭')
+    if (!prefs.auto && link.control.armed.value)
+      link.control.off('自动分析已关闭')
     if (restart) {
       link.control.hold('参数已改变，正在重启引擎')
       stopSearch()
@@ -2330,6 +2351,7 @@ export function useStudio() {
     refresh()
   }
   function legacy() {
+    link.control.off()
     persist()
     engine.close()
     link.stop()

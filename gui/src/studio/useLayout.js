@@ -179,6 +179,7 @@ export function useLayout(api) {
     if (control.receipt.value || control.waitingForChange.value)
       return control.shortHint.value
     if (control.held.value) return control.shortHint.value
+    if (control.queued.value) return control.shortHint.value
     if (control.arming.value) return '正在开启'
     if (e.phase === 'booting') return '加载引擎'
     if (e.phase === 'recovering') return '引擎恢复中'

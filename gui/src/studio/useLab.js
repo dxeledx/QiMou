@@ -1,3 +1,4 @@
+import { checkPolicy } from './perpetual.js'
 import { reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { native } from '../native'
 import { createEngine } from './engine.js'
@@ -107,6 +108,7 @@ export function useLab({
     const p = pos.value
     if (e.phase !== 'thinking' || e.fen !== toFen(p)) runSearch(true, {}, true)
     computer.search(p, {
+      only: checkPolicy(s.doc).only,
       role: 'compare',
       mode: 'infinite',
       live: true,
@@ -226,9 +228,14 @@ export function useLab({
             const player = game[p.turn],
               worker = seats[player]
             const visible = perspectiveOf(p, p.turn)
+            const policy = checkPolicy(game.doc)
             const book =
               spec.frozenBook &&
-              chooseOpening(lookup(spec.frozenBook, visible, {}))
+              chooseOpening(
+                lookup(spec.frozenBook, visible, {}).filter(
+                  (row) => !policy.blocked.includes(row.move),
+                ),
+              )
             lab.status =
               '第 ' +
               (g + 1) +
@@ -242,6 +249,7 @@ export function useLab({
               (await worker.search(p, {
                 newGame: first[player],
                 role: 'league',
+                only: policy.only,
                 engineFen: toFen(visible),
                 pv: 1,
                 ms: spec.ms,

@@ -362,12 +362,9 @@ const commands = computed(() => {
         'mouse',
         '自动走棋',
         () => link.series.manualPlay(),
-        armed
-          ? ''
-          : needsWindow ||
-              (!link.actionable.value ? '请先确认真实棋盘和行棋方' : ''),
         '',
-        armed,
+        '',
+        c.enabled.value,
       ),
       tool(
         'next',
@@ -420,10 +417,7 @@ const commands = computed(() => {
       title="紧急停止自动走棋与续盘 ⌃⌥."
       @click="api.emergency"
       :disabled="
-        !c.armed.value &&
-        !c.arming.value &&
-        !series.state.armed &&
-        !series.state.arming
+        !c.enabled.value && !series.state.armed && !series.state.arming
       "
     >
       <i class="mdi mdi-stop-circle"></i>急停

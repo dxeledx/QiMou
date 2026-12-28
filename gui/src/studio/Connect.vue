@@ -33,7 +33,7 @@ function selectProfile(e) {
 }
 function confirmAndPlay() {
   if (!u.estimated || u.paused || c.arming.value || u.mode !== 'live') return
-  const enabled = c.armed.value
+  const enabled = c.enabled.value
   link.selectTurn(pos.value.turn)
   if (!enabled && link.actionable.value) link.series.manualPlay()
 }
@@ -45,6 +45,19 @@ function toggleAuto() {
 <template>
   <div class="pane connect">
     <EngineChoice />
+    <div v-if="u.mode !== 'live'" class="group row spread">
+      <label class="switch"
+        ><input
+          type="checkbox"
+          aria-label="自动走棋"
+          :checked="c.enabled.value"
+          @change="c.request"
+        /><span></span>自动走棋</label
+      >
+      <span class="smalltext muted">{{
+        c.queued.value ? c.shortHint.value : '可在连接前开启'
+      }}</span>
+    </div>
     <section v-if="!u.mode" class="summary introduction">
       <div class="row">
         <i aria-hidden="true" class="mdi mdi-monitor-screenshot"></i
@@ -173,7 +186,7 @@ function toggleAuto() {
     <RunControls v-if="!u.mode" />
     <section v-if="!u.mode" class="group">
       <p class="smalltext muted">
-        选好窗口后，可在这里设置自动走棋和截图续盘。关闭界面或切换窗口时，两个开关都会关闭。
+        选好窗口后，可在这里设置自动走棋和截图续盘。预开只对本次连接有效，断开后需重新开启。
       </p>
     </section>
     <section class="group">

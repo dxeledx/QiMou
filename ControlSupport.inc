@@ -8,7 +8,7 @@
     return ok;
 }
 -(void)releasePanic {
-    if(!armedKey&&!continueKey&&panicKey){ UnregisterEventHotKey(panicKey);panicKey=NULL;
+    if(!pendingPlay&&!armedKey&&!continueKey&&panicKey){ UnregisterEventHotKey(panicKey);panicKey=NULL;
         if(playingActivity)[NSProcessInfo.processInfo endActivity:playingActivity];
         playingActivity=nil;
     }

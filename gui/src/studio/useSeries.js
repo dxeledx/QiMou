@@ -398,7 +398,7 @@ export function useSeries({
     finishRound()
   }
   function manualPlay() {
-    return control.toggle()
+    return control.request()
   }
   async function poll() {
     // 单帧疑似按钮只有短期优先权。鼠标忙、缺帧或连续未命中不能永久拦住走棋。

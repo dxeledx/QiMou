@@ -47,8 +47,12 @@
     moveHeld=NO;
     reply(@{@"ready":@YES},nil);
 }
--(void)panic:(NSNotification*)n { [self cancelMove:@"已紧急停止"]; [self stopNext:@"已紧急停止"]; }
--(void)interrupt:(NSNotification*)n { [self cancelMove:@"屏幕状态改变，自动走棋已关闭"]; [self stopNext:@"屏幕状态改变，续盘已停止"]; }
+-(void)panic:(NSNotification*)n {
+    if(pendingPlay){pendingPlay=NO;[self emit:@"onMoveDisabled" value:@"已紧急停止"];}
+    [self cancelMove:@"已紧急停止"]; [self stopNext:@"已紧急停止"]; }
+-(void)interrupt:(NSNotification*)n {
+    if(pendingPlay){pendingPlay=NO;[self emit:@"onMoveDisabled" value:@"屏幕状态改变，已取消预开"];}
+    [self cancelMove:@"屏幕状态改变，自动走棋已关闭"]; [self stopNext:@"屏幕状态改变，续盘已停止"]; }
 -(NSString*)ensureWindow:(CGRect)bounds taps:(ClickPair)pair {
     if(moveHeld || !armedKey || !stream || paused || suspended || !latest || !engine.running)return @"等待原窗口恢复";
     NSString *problem=[self inputError:inputRoute];if(problem)return problem;

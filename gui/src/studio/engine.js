@@ -750,6 +750,7 @@ export function createEngine(native, prefs, events = {}) {
       entry.rank > MAX_PV ||
       entry.bound ||
       !entry.pv.length ||
+      (job.allowed?.length && !job.allowed.includes(entry.pv[0])) ||
       !legal(job.p, ...parseMove(entry.pv[0]))
     )
       return

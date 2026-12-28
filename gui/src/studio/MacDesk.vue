@@ -91,7 +91,7 @@ const lock = computed(
 )
 const pending = computed(
   () =>
-    c.armed.value ||
+    c.enabled.value ||
     series.state.armed ||
     c.arming.value ||
     series.state.arming,
@@ -539,7 +539,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
       :title="d.budget"
       class="status-plan"
     >
-      {{ c.once.value ? '仅本手' : c.armed.value ? '自动走棋' : '仅建议'
+      {{ c.once.value ? '仅本手' : c.queued.value ? '等待接入' : c.armed.value ? '自动走棋' : '仅建议'
       }}{{
         series.state.armed ? ' · 续盘 ' + series.state.completed + ' 局' : ''
       }}

@@ -184,29 +184,20 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
           <button class="small danger" @click="link.stop">停止</button>
         </template>
         <button
-          v-if="
-            ui.mode === 'live' &&
-            (link.control.armed.value || (ui.known && !ui.estimated))
-          "
+          :class="{ pale: link.control.enabled.value }"
           class="small"
-          :class="{ pale: link.control.armed.value }"
-          :disabled="!link.control.armed.value && !link.actionable.value"
-          @click="link.control.toggle"
+          @click="link.control.request"
         >
-          {{
-            link.control.armed.value
-              ? '关自动'
-              : '自动 · ' + team(link.control.side.value)[0]
-          }}
+          {{ link.control.enabled.value ? '关自动' : '自动走棋' }}
         </button>
         <button
           class="small stop-all"
-          v-if="link.control.armed.value || link.series.state.armed"
+          v-if="link.control.enabled.value || link.series.state.armed"
           @click="api.emergency"
         >
           急停
         </button>
-        <button class="small" v-else @click="api.compact">展开</button>
+        <button class="small" @click="api.compact">展开</button>
       </div>
     </template>
     <MacDesk v-else />

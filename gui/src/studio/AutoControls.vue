@@ -34,7 +34,7 @@ const front = computed(
 function toggle(channel, event) {
   // 原生授权可能被拒绝。开关只显示宿主已经确认的状态。
   const move = channel.key === 'move'
-  event.currentTarget.checked = move ? c.armed.value : r.armed
+  event.currentTarget.checked = move ? c.enabled.value : r.armed
   if (move) series.manualPlay()
   else series.toggle()
 }
@@ -55,12 +55,10 @@ function description(method) {
           <input
             type="checkbox"
             :aria-label="channel.title"
-            :checked="channel.key === 'move' ? c.armed.value : r.armed"
+            :checked="channel.key === 'move' ? c.enabled.value : r.armed"
             :disabled="
               channel.key === 'move'
-                ? c.arming.value ||
-                  (!c.armed.value &&
-                    (!link.actionable.value || r.changing === channel.key))
+                ? false
                 : r.arming ||
                   (!r.armed && (u.paused || r.changing === channel.key))
             "
