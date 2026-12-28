@@ -155,16 +155,13 @@ function inspect(row) {
                     ? '推荐着法'
                     : '当前局面')
         }}</span>
-        <b v-if="forecast">{{
-          e.stage === 'prepared' ? '已备好回复' : d.time
-        }}</b>
         <b
-          v-else-if="score"
-          :class="scoreTone(score)"
+          v-if="api.meterScore.value"
+          :class="scoreTone(api.meterScore.value)"
           title="我方得分，正数表示我方占优"
-          >我方 {{ scoreText(score) }}</b
+          >我方 {{ api.meterText.value }}</b
         >
-        <span v-else>{{ variant === 'jieqi' ? '揭棋' : '象棋' }}</span>
+        <span v-else>{{ api.meterText.value }}</span>
       </div>
       <div class="row spread prediction-title">
         <strong>{{ status }}</strong>

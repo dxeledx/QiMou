@@ -144,3 +144,15 @@ def selected(before, after, origin, frame):
         return False
     core[origin] = ring[origin] = 0
     return bool(core.max() <= 35 and ring.max() <= 46 and ((core + ring) > 24).sum() <= 3)
+
+
+def unchanged(before, after, origin, dest, frame):
+    """重试整手比补落点严格。90 格都要与投递前一致，容忍少量视频压缩噪声。"""
+    delta = changes(before, after)
+    if delta is None or frame.get("covered") or frame.get("error") or frame.get("cached"):
+        return False
+    for rows in ((frame.get("jj") or {}).get("squares"), frame.get("woodCheck")):
+        if any(r and len(r) > 6 and r[6] for r in rows or []):
+            return False
+    change = delta.sum(axis=(1, 2))
+    return bool(change[origin] <= 4 and change[dest] <= 4 and change.max() <= 9 and change.sum() <= 105)

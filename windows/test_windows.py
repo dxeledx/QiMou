@@ -241,7 +241,9 @@ class Tests(unittest.TestCase):
             ctl.invalidate_search()
             ctl.round(target,data,False)
             foreground[0] = 222
-            self.assertTrue(ctl.round(target,data,True)["waiting"])
+            self.assertTrue(ctl.round(target,data,True)["ready"])
+            self.assertEqual(capture.desktop_route(target, ctl.route), "window")
+            self.assertEqual(len(events), 6)
             foreground[0] = 131
             self.assertTrue(ctl.round(target,data,True)["ready"])
             self.assertEqual(ctl.posted,data["fen"])

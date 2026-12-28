@@ -281,7 +281,7 @@ export function useWindowPlay({
     if (
       proofBlock === 'window' &&
       cause !== 'window' &&
-      !(cause === 'ready' && !['mouse', 'ax'].includes(route()))
+      !(cause === 'ready' && route() !== 'ax')
     )
       return
     if (proofBlock === 'engine') {
@@ -334,8 +334,7 @@ export function useWindowPlay({
     waitingForChange.value = false
     tryMove(engine.bestMove.value)
   }
-  // 两点均已发出时，仅接受原生跟随流明确看到同一手原子仍选中的信号。
-  // 没有该信号时，超时、同盘和引擎重复回招都不能重启落点补偿。
+  // 观察到原子仍被选中时，优先补终点。该手不再允许从起点重试。
   function observeSelection(hand) {
     const job = recovery
     if (
@@ -353,6 +352,10 @@ export function useWindowPlay({
     )
       return
     job.observed = true
+    job.audit = false
+    clearTimeout(landingTimer)
+    landingTimer = 0
+    job.vote(null)
     job.partial = true
     job.probes = 0
     deliveryPhase.value = 'source'
@@ -365,13 +368,14 @@ export function useWindowPlay({
       !job ||
       job !== recovery ||
       job.reviewing ||
-      !job.partial ||
+      (!job.partial && !job.audit) ||
       job.probes >= landingBackoff.length ||
       performance.now() - job.at >= 12000
     )
       return
     const live = () =>
       job === recovery &&
+      !job.corrected &&
       job.session === generation &&
       armed.value &&
       expected === job.request.move &&
@@ -381,78 +385,92 @@ export function useWindowPlay({
       (!identity || identity() === job.id) &&
       state.value?.board === job.board &&
       state.value?.flipped === job.flipped
-    landingTimer = setTimeout(async () => {
-      landingTimer = 0
-      if (!live()) return
-      job.probes++
-      if (
-        !allowLanding() ||
-        checkingButton() ||
-        posting ||
-        paused.value ||
-        preview.value
-      ) {
-        job.interrupted = true
-        job.vote(null)
-        return scheduleLanding(job)
-      }
-      job.reviewing = true
-      try {
-        landingChecks.value++
-        const evidence = await native('reviewHand', job.request)
+    landingTimer = setTimeout(
+      async () => {
+        landingTimer = 0
         if (!live()) return
-        trace('核对选中状态', {
-          attempt: job.probes,
-          ack: !!evidence?.selected,
-          ms: Math.round(performance.now() - job.at),
-        })
-        if (evidence?.retired) {
-          job.partial = false
-          return
-        }
-        job.interrupted = !!evidence?.waiting
-        const proof = job.vote(evidence)
+        job.probes++
         if (
-          !proof ||
           !allowLanding() ||
           checkingButton() ||
           posting ||
           paused.value ||
-          preview.value ||
-          !engine.isEngineLoaded.value ||
-          !safeMove(expected) ||
-          !game.getAllLegalMovesForCurrentPosition().includes(expected)
-        )
-          return
-        posting = job.session
-        sending.value = true
-        const result = await native('landHand', { ...job.request, ...proof })
-        if (!live()) return
-        if (result?.retired || result?.landed) job.partial = false
-        if (result?.landed) {
-          job.corrected = true
-          landings.value++
-          deliveryPhase.value = 'pair'
-          waitingForChange.value = false
-          waitingForReceipt.value = false
-          // 迟到的补点已经改变投递阶段，按实际落点重启一次回读期限，保留本手总耗时。
-          clearTimeout(confirmTimer)
-          awaitReceipt(job.session, job.request.move, performance.now())
-          stage('已补落点')
-          message.value = '已确认选子并补发终点 · ' + expected
-          record(message.value)
+          preview.value
+        ) {
+          job.interrupted = true
+          job.vote(null)
+          return scheduleLanding(job)
         }
-      } catch (e) {
-        if (live()) off(e.message || String(e))
-      } finally {
-        job.reviewing = false
-        if (posting === job.session) {
-          posting = false
-          sending.value = false
+        job.reviewing = true
+        try {
+          landingChecks.value++
+          const evidence = await native('reviewHand', job.request)
+          if (!live()) return
+          trace(evidence?.unchanged ? '核对未响应' : '核对选中状态', {
+            attempt: job.probes,
+            ack: !!evidence?.selected,
+            ms: Math.round(performance.now() - job.at),
+          })
+          if (evidence?.retired) {
+            job.audit = job.partial = false
+            return
+          }
+          job.interrupted = !!evidence?.waiting
+          const proof = job.vote(evidence)
+          if (
+            !proof ||
+            (proof.repeatPair &&
+              (!job.audit ||
+                job.partial ||
+                job.observed ||
+                once.value ||
+                !sameFrame() ||
+                !allowed.value ||
+                engine.bestMove.value !== expected)) ||
+            !allowLanding() ||
+            checkingButton() ||
+            posting ||
+            paused.value ||
+            preview.value ||
+            !engine.isEngineLoaded.value ||
+            !safeMove(expected) ||
+            !game.getAllLegalMovesForCurrentPosition().includes(expected)
+          )
+            return
+          posting = job.session
+          sending.value = true
+          const result = await native('landHand', { ...job.request, ...proof })
+          if (!live()) return
+          if (result?.retired || result?.landed) job.audit = job.partial = false
+          if (result?.landed) {
+            job.corrected = true
+            landings.value++
+            deliveryPhase.value = 'pair'
+            waitingForChange.value = false
+            waitingForReceipt.value = false
+            // 迟到的补点已经改变投递阶段，按实际落点重启一次回读期限，保留本手总耗时。
+            clearTimeout(confirmTimer)
+            awaitReceipt(job.session, job.request.move, performance.now())
+            stage(proof.repeatPair ? '确认未响应后重试一次' : '已补落点')
+            message.value =
+              (proof.repeatPair
+                ? '未见响应，已放慢重试一次 · '
+                : '已确认选子并补发终点 · ') + expected
+            record(message.value)
+          }
+        } catch (e) {
+          if (live()) off(e.message || String(e))
+        } finally {
+          job.reviewing = false
+          if (posting === job.session) {
+            posting = false
+            sending.value = false
+          }
+          if (live()) scheduleLanding(job)
         }
-        if (live()) scheduleLanding(job)
-      }
-    }, landingBackoff[job.probes])
+      },
+      job.audit && !job.probes ? 1400 : landingBackoff[job.probes],
+    )
   }
   function awaitReceipt(session, move, since = submittedAt) {
     receipt.value = move
@@ -490,7 +508,7 @@ export function useWindowPlay({
               !checkingButton() &&
               !posting &&
               !recovery?.reviewing &&
-              !(recovery?.partial && landingTimer)
+              !((recovery?.partial || recovery?.audit) && landingTimer)
             )
               native('retry').catch(() => {})
             next()
@@ -747,7 +765,7 @@ export function useWindowPlay({
       if (result?.ready) {
         // 已经发过的动作不跨路径重放。未执行的着法保留引擎结果，重新申请当前路径的凭据。
         if (recovery) {
-          recovery.partial = false
+          recovery.audit = recovery.partial = false
           recovery.corrected = true
         }
         if (!expected) {
@@ -1119,9 +1137,21 @@ export function useWindowPlay({
           id: attempt.id,
           session,
           at: submittedAt,
-          request: { key, hand: delivery.hand, move, fen },
+          request: {
+            key,
+            hand: delivery.hand,
+            move,
+            fen,
+            ...(ticket?.task ? { task: ticket.task } : {}),
+          },
           board: original.board,
           flipped: original.flipped,
+          // 仅支持独立复核的桌面宿主可申请一次慢速重试。单步确认、手机触控不自动重发。
+          audit:
+            !!delivery.inspect &&
+            !delivery.partial &&
+            !once.value &&
+            route() !== 'adb',
           partial: !!delivery.partial && delivery.phase === 'source',
           probes: 0,
           reviewing: false,

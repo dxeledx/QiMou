@@ -83,9 +83,7 @@ const seats = computed(() =>
   }),
 )
 const meter = api.meterScore
-const fraction = computed(() =>
-  meter.value ? 50 + 47 * Math.tanh(meter.value.cp / 620) : 50,
-)
+const fraction = api.meterHeight
 const lock = computed(
   () => !!(s.pending || s.editing || s.training || s.review),
 )
@@ -291,7 +289,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
               flipped: s.flipped,
               unknown: !meter || s.training || s.editing || s.preview,
             }"
-            :title="'我方得分 · ' + (meter ? scoreText(meter) : '待分析')"
+            :title="'我方得分 · ' + api.meterText.value"
           >
             <div :style="{ height: fraction + '%' }"></div>
           </div>
@@ -520,9 +518,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
       :title="turnNote"
       :class="{ red: mySide === 'red' }"
       >{{ mySide === 'red' ? '我执红' : '我执黑'
-      }}<b v-if="meter"
-        >{{ meter.previous ? '上手 ' : '' }}{{ scoreText(meter) }}</b
-      ></span
+      }}<b v-if="meter">{{ api.meterText.value }}</b></span
     >
     <span class="cut"></span>
     <button class="run-status" @click="openDialog('log')" :title="d.task">
@@ -539,7 +535,14 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
       :title="d.budget"
       class="status-plan"
     >
-      {{ c.once.value ? '仅本手' : c.queued.value ? '等待接入' : c.armed.value ? '自动走棋' : '仅建议'
+      {{
+        c.once.value
+          ? '仅本手'
+          : c.queued.value
+            ? '等待接入'
+            : c.armed.value
+              ? '自动走棋'
+              : '仅建议'
       }}{{
         series.state.armed ? ' · 续盘 ' + series.state.completed + ' 局' : ''
       }}

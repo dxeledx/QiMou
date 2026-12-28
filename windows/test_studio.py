@@ -37,6 +37,13 @@ def check(host):
                 return a.width > 250 && a.left >= 0 && a.right <= b.left + 1 &&
                        b.right <= innerWidth + 1 && document.querySelectorAll('.variant button').length === 2
             })()"""), js("document.body.innerText.slice(0,350)")
+        # 不依赖本机字体或外部图片，预览取消后应恢复原主题。
+        w.run_js("window.onStudyAction(29)")
+        wait(lambda: js("document.querySelectorAll('[data-board]').length === 8"))
+        w.run_js("document.querySelector('[data-board=night]').click()")
+        wait(lambda: js("document.querySelector('[data-board=night]').getAttribute('aria-pressed')==='true'"))
+        w.run_js("document.querySelector('.dialog-head .icon').click()")
+        wait(lambda: js("!document.querySelector('.dialog')"))
         assert host.engine.proc is None
         assert js("document.querySelectorAll('.desk-presets button').length === 4 && document.querySelectorAll('.top-tools button').length > 10")
         wait(lambda: host.moves.ready)

@@ -10,7 +10,8 @@ import Material from './Material.vue'
 const {
   s,
   prefs,
-  scoreText,
+  meterScore,
+  meterText,
   scoreTone,
   variant,
   link,
@@ -153,13 +154,17 @@ function toggleAuto() {
         ><b>{{
           score?.move
             ? notation(pos, score.move)
-            : e.best && e.fen === current.fen
+            : e.best &&
+                e.fen === current.fen &&
+                !['scout', 'forecast'].includes(e.role)
               ? notation(pos, e.best)
-              : '—'
+              : pos.turn !== c.side.value
+                ? '等待应手'
+                : '待计算'
         }}</b>
         <span class="spacer"></span
-        ><strong :class="scoreTone(score)" title="我方得分">{{
-          score ? scoreText(score) : '—'
+        ><strong :class="scoreTone(meterScore)" title="我方得分">{{
+          meterText
         }}</strong>
         <button
           class="icon mini"

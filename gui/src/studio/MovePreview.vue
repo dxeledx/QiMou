@@ -73,7 +73,7 @@ async function inspect() {
     shot.value = { marks: value.marks, image: value.image }
     reason.value = !value.mapped
       ? '窗口比例或位置异常，请恢复窗口后重试'
-      : ['direct', 'window'].includes(u.route)
+      : ['direct', 'window', 'mouse'].includes(u.route)
         ? value.access.post
           ? '所选窗口坐标已对齐，定向投递权限可用。是否接收取决于客户端'
           : '坐标已对齐，系统尚未允许事件投递'

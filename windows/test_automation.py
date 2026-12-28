@@ -174,6 +174,68 @@ class InputTests(unittest.TestCase):
             self.assertEqual(win32api.GetCursorPos(), cursor)
             self.assertRaises(ValueError, capture.locate, target, "mouse", (111,123), (450,500))
             print("Win32: nested child, direct root and no cursor/focus changes OK")
+            # 保留真实的失焦子窗口和前景遮盖层。只替换棋盘像素输入，核对每个实际收到的按下和松开。
+            def received(count):
+                for _ in range(80):
+                    if len(events) >= count:
+                        break
+                    time.sleep(.012)
+                self.assertEqual(len(events), count)
+                self.assertEqual(gui.GetForegroundWindow(), front)
+                self.assertEqual(win32api.GetCursorPos(), cursor)
+                self.assertTrue(all(e[0] == leaf for e in events))
+                self.assertEqual([e[1] for e in events],
+                                [win32con.WM_LBUTTONDOWN,win32con.WM_LBUTTONUP]*(count//2))
+
+            def replay(ctl, req, image):
+                def scan(_):
+                    return dict(FRAME)
+                with patch.object(capture, "grab", return_value=image):
+                    return ctl.recover("reviewHand", target, req, scan)
+
+            for method in ("window","mouse"):
+                events.clear()
+                ctl = capture.Moves(lambda *_: None)
+                ctl.ready = True
+                key = ctl.arm(target, "red", method)
+                ctl.command("position fen start w - - 0 1")
+                ctl.command("go movetime 300")
+                ctl.result("bestmove a0i9")
+                original = board()
+                ctl.proof = ("p",time.monotonic(),FRAME,ctl.epoch,evidence.tiles(original,FRAME))
+                req = dict(key=key,fen=ctl.fen,move=ctl.best,grid=GRID,flipped=False,ticket="p",task="real")
+                with patch.object(capture,"grab",return_value=original):
+                    sent = ctl.play(target,req)
+                self.assertTrue(sent["inspect"])
+                received(4)
+                req.update(hand=sent["hand"])
+                time.sleep(1.28)
+                self.assertFalse(replay(ctl,req,board(80))["permit"])
+                for i in range(3):
+                    if i:
+                        time.sleep(.45)
+                    proof = replay(ctl,req,original)
+                    self.assertTrue(proof["unchanged"])
+                    self.assertEqual(bool(proof["permit"]),i == 2)
+                req.update(permit=proof["permit"],sequence=proof["sequence"],repeatPair=True)
+                with patch.object(capture,"grab",return_value=original):
+                    self.assertTrue(ctl.recover("landHand",target,req,None)["landed"])
+                    self.assertFalse(ctl.recover("landHand",target,req,None).get("landed"))
+                received(8)
+                self.assertEqual([(x,y) for _,_,x,y in events],[(11,456)]*2+[(411,6)]*2+[(11,456)]*2+[(411,6)]*2)
+                series=ctl.series
+                marker=evidence.mark(dialog(),dict(x=.5,y=.5))
+                ticket=dict(key=series.arm(target,dict(steps=[marker],limit=2,delay=400,any=True),method))
+                def poll():
+                    return series.check(target,ticket,lambda _:dialog(),ctl,capture.click)
+                self.assertEqual(poll()["state"],"confirming")
+                time.sleep(.41)
+                self.assertEqual(poll()["state"],"clicked")
+                self.assertEqual(poll()["state"],"done")
+                received(10)
+                self.assertEqual(events[-1][2:],(211,231))
+                ctl.reset_all()
+                print("Occluded window: verified move, bounded retry and next match",method,flush=True)
         finally:
             stop.set()
             thread.join(3)

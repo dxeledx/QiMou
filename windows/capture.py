@@ -151,7 +151,15 @@ def locate(target, route, point, extent):
     return child, win32api.MAKELONG(x, y)
 
 
-def click(target, route, point, extent, verify, original=None):
+def desktop_route(target, route):
+    # 后台时不做全屏命中，也不把目标抢到前台。独立控件方式仍严格限于 Button。
+    if route == "mouse" and gui.GetForegroundWindow() != target[0]:
+        return "window"
+    return route
+
+
+def click(target, route, point, extent, verify, original=None, dwell=.042):
+    route = desktop_route(target, route)
     child, pos = locate(target, route, point, extent)
     if original and original != (child, pos):
         raise ValueError("目标位置发生变化")
@@ -163,7 +171,7 @@ def click(target, route, point, extent, verify, original=None):
     verify()
     gui.PostMessage(child, win32con.WM_LBUTTONDOWN, 1, pos)
     try:
-        time.sleep(.042)
+        time.sleep(dwell)
     finally:
         # 即使用户刚刚急停，之前发出的按下仍要配对松开，不把松开发给其他控件。
         try:
@@ -212,7 +220,7 @@ class Moves:
     def available(self, target):
         try:
             size(target)
-            return self.route not in ("mouse","ax") or gui.GetForegroundWindow() == target[0]
+            return self.route != "ax" or gui.GetForegroundWindow() == target[0]
         except (ValueError, gui.error):
             return False
 
@@ -329,7 +337,7 @@ class Moves:
         proof, self.proof = self.proof, None
         if not proof or proof[0] != data["ticket"] or time.monotonic()-proof[1] > (2.4 if self.phone else .9) or proof[3] != self.epoch:
             raise ValueError("复核已过期")
-        frame, route = proof[2], self.route
+        frame, route = proof[2], desktop_route(target, self.route)
         extent = tuple(frame["source"][2:])
         pair = points(frame, data["grid"], data["move"], data["flipped"])
         if route == "adb":
@@ -368,7 +376,8 @@ class Moves:
         hand = dict(id=secrets.token_hex(16), start=time.monotonic(), origin=index(0), dest=index(2),
                     flipped=data["flipped"], move=self.best, fen=self.fen, epoch=self.epoch,
                     baseline=proof[4] if len(proof)>4 else None, checks=0, votes=0,
-                    source=True, observed=False, permit=None, done=False)
+                    source=True, observed=False, permit=None, done=False, task=data.get("task"),
+                    audit=False, extent=extent, controls=controls, route=route)
         self.serial += 1
         click(target, route, pair[0], extent, valid, controls[0])
         # 调用完成时急停或换窗可能已撤销原凭据，不能覆盖新局的手次。
@@ -383,14 +392,15 @@ class Moves:
         if time.monotonic()-hand["start"] > 1.25:
             raise ValueError("等待棋盘恢复")
         click(target, route, pair[1], extent, valid, controls[1])
-        hand.update(source=False, paired=time.monotonic())
-        return dict(phase="pair", hand=hand["id"])
+        hand.update(source=False, paired=time.monotonic(),
+                    audit=route in ("window","direct","mouse") and hand["baseline"] is not None)
+        return dict(phase="pair", hand=hand["id"], inspect=hand["audit"])
 
     def observe(self, target, frame, image, stamp):
         if not self.key or self.target != target:
             return
         if self.blocked and not self.input_lock.locked() and self.available(target):
-            if self.blocked_points and self.route in ("mouse", "ax"):
+            if self.blocked_points and desktop_route(target, self.route) in ("mouse", "ax"):
                 pair, extent = self.blocked_points
                 if image.size == extent:
                     try:
@@ -411,7 +421,7 @@ class Moves:
     def owns(self, h, data):
         return (h is not None and h is self.hand and self.key and self.key == data.get("key")
                 and h["id"] == data.get("hand") and h["fen"] == data.get("fen")
-                and h["move"] == data.get("move"))
+                and h["move"] == data.get("move") and h.get("task") == data.get("task"))
 
     def recover(self, op, target, data, scan):
         h = self.hand
@@ -424,7 +434,7 @@ class Moves:
         try:
             def valid():
                 if (not self.owns(h, data) or h["done"] or self.epoch != h["epoch"] or
-                        not (h["source"] or h["observed"]) or time.monotonic()-h["start"] > 12
+                        not (h["source"] or h["observed"] or h["audit"]) or time.monotonic()-h["start"] > 12
                         or self.series.pending and time.monotonic()-self.series.pending[1] < 2.5):
                     raise ValueError("本手不可补点")
                 self.check(target, data)
@@ -440,32 +450,57 @@ class Moves:
                 frame = scan(image)
                 valid()
                 sample = evidence.tiles(image, frame)
-                yes = (time.monotonic()-start < .85 and
-                       evidence.selected(h["baseline"], sample, h["origin"], frame))
-                if not yes or h.get("size") != image.size or start-h.get("stamp", 0) > 2.2:
+                fresh = time.monotonic()-start < .85 and image.size == h["extent"]
+                yes = fresh and evidence.selected(h["baseline"], sample, h["origin"], frame)
+                if yes:
+                    h["observed"] = True
+                # 只有整手投递后仍保持原状才允许慢速重试。看到过选中信号就只可能补终点。
+                repeat = (fresh and h["audit"] and not h["observed"] and not h["source"]
+                          and start-h["paired"] >= 1.2 and
+                          evidence.unchanged(h["baseline"], sample, h["origin"], h["dest"], frame))
+                if (not (yes or repeat) or h.get("repeat") != repeat or
+                        h.get("size") != image.size or start-h.get("stamp", 0) > 2.2):
                     h.update(votes=0, first=start)
-                h["votes"] += int(yes)
+                h["votes"] += int(yes or repeat)
                 self.sequence += 1
-                h.update(frame=frame, size=image.size, stamp=start, seq=self.sequence, seen=sample)
-                if h["votes"] >= 2 and start-h["first"] >= .16:
+                h.update(frame=frame, size=image.size, stamp=start, seq=self.sequence, seen=sample, repeat=repeat)
+                if ((repeat and h["votes"] >= 3 and start-h["first"] >= .68 and start-h["paired"] >= 2.05)
+                        or (yes and h["votes"] >= 2 and start-h["first"] >= .16)):
                     h["permit"] = secrets.token_hex(16)
-                return dict(frame=frame, selected=bool(yes), sequence=h["seq"], permit=h["permit"] or "")
+                return dict(frame=frame, selected=bool(yes), unchanged=repeat,
+                            sequence=h["seq"], permit=h["permit"] or "")
             if (not h["permit"] or data.get("permit") != h["permit"] or data.get("sequence") != h["seq"]
-                    or start-h["stamp"] > .9):
+                    or bool(data.get("repeatPair")) != h["repeat"] or start-h["stamp"] > .9):
                 return dict(landed=False)
-            # 补偿只能使用原手的终点，不能重发选子。用户切换、结算或选中消失时立即放弃。
             frame = h["frame"]
             image = grab(target)
             latest = evidence.tiles(image, frame)
-            if (image.size != h["size"] or time.monotonic()-h["stamp"] > .95 or
-                    not evidence.selected(h["baseline"], latest, h["origin"], frame)
-                    or evidence.disturbed(h["seen"], latest, h["origin"], h["dest"])):
+            repeat = h["repeat"]
+            ok = (not h["observed"] and evidence.unchanged(h["baseline"], latest, h["origin"], h["dest"], frame)
+                  if repeat else evidence.selected(h["baseline"], latest, h["origin"], frame))
+            if (not ok or image.size != h["size"] or time.monotonic()-h["stamp"] > .95 or
+                    evidence.disturbed(h["seen"], latest, h["origin"], h["dest"])):
                 h.update(permit=None, votes=0)
                 return dict(landed=False)
-            point = points(frame, data["grid"], h["move"], h["flipped"])[1]
-            h["permit"] = None
+            pair = points(frame, data["grid"], h["move"], h["flipped"])
+            route = desktop_route(target, h["route"])
+            hits = [locate(target, route, point, h["size"]) for point in pair]
+            if (any(hit[0] != old[0] for hit, old in zip(hits, h["controls"])) or
+                    (repeat and h["observed"])):
+                return dict(retired=True)
+            # 在第一次投递前销毁凭据。即使落点阶段异常也不允许重复选子。
+            valid()
+            h.update(permit=None, checks=5)
             self.serial += 1
-            click(target, self.route, point, h["size"], valid)
+            if repeat:
+                click(target, route, pair[0], h["size"], valid, hits[0], dwell=.078)
+                time.sleep(.31)
+                valid()
+                current = evidence.tiles(grab(target), frame)
+                if time.monotonic()-start > 1.1 or evidence.disturbed(h["baseline"], current, h["origin"], h["dest"]):
+                    h["done"] = True
+                    return dict(retired=True)
+            click(target, route, pair[1], h["size"], valid, hits[1])
             h["done"] = True
             return dict(landed=True, retired=True)
         except (ValueError, gui.error, OSError):

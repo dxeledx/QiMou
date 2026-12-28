@@ -14,7 +14,7 @@ export function parseProgress(text) {
   return progress
 }
 export function parseInfo(text, turn) {
-  const score = text.match(/\bscore (cp|mate) (-?\d+)/)
+  const score = text.match(/\bscore\s+(cp|mate)\s+([+-]?\d+)\b/)
   if (!score) return null
   const pv =
     text
@@ -743,7 +743,21 @@ export function createEngine(native, prefs, events = {}) {
       job.lastNodes = progress.nodes
       alarm(60000, '长时间没有分析输出')
     }
+    if (/^info\s+string\b/.test(line)) return
     const entry = parseInfo(line, job.p.turn)
+    // 局面分可以先于完整 MultiPV 到达，也可能单独一行返回。只读分数不能产生走法或投递凭据。
+    if (
+      entry &&
+      entry.rank === 1 &&
+      Number.isFinite(entry.cp) &&
+      !entry.bound &&
+      !['forecast', 'scout'].includes(job.settings.role) &&
+      (!entry.pv.length ||
+        (legal(job.p, ...parseMove(entry.pv[0])) &&
+          (!job.allowed?.length || job.allowed.includes(entry.pv[0]))))
+    ) {
+      events.onScore?.(ui.fen, ui.model, entry)
+    }
     if (
       !entry ||
       entry.rank < 1 ||

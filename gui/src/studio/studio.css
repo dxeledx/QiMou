@@ -618,6 +618,13 @@ body:has(.studio) {
   border-top: 2px solid #fff;
   transition: height 0.2s ease;
 }
+.studio .meter.unknown {
+  background: var(--line);
+  box-shadow: none;
+}
+.studio .meter.unknown div {
+  display: none;
+}
 .studio .meter.flipped {
   transform: rotate(180deg);
 }
@@ -1223,6 +1230,11 @@ body:has(.studio) {
 .studio .buttons span {
   text-align: center;
   min-width: 14px;
+}
+/* 预览时仍由对话框接收按键和鼠标，避免松开按钮误触实盘。 */
+.studio .scrim:has(.preview-look:active) {
+  opacity: 0;
+  backdrop-filter: none;
 }
 .studio .scrim {
   position: fixed;

@@ -7,7 +7,7 @@ const r = series.state
 const methods = [
   ['window', '后台点击', '在指定窗口内定位棋盘控件，不移动光标。'],
   ['direct', '窗口直送', '直接向主窗口投递消息。'],
-  ['mouse', '前台兼容', '只在原窗口位于前台且无遮挡时投递。'],
+  ['mouse', '前台兼容', '前台按原方式点击，失焦时改为后台点击，不抢回焦点。'],
   ['ax', '系统控件', '只按下目标窗口内的独立按钮。画布请选择后台点击。'],
   ['adb', '安卓触控', '只触控已授权手机上绑定的前台应用。'],
 ]
@@ -20,8 +20,7 @@ const phone = computed(
 )
 const front = computed(
   () =>
-    (c.armed.value && ['mouse', 'ax'].includes(u.route)) ||
-    (r.armed && ['mouse', 'ax'].includes(u.roundRoute)),
+    (c.armed.value && u.route === 'ax') || (r.armed && u.roundRoute === 'ax'),
 )
 function toggle(channel, event) {
   // 原生授权可能被拒绝。开关只显示宿主已经确认的状态。
@@ -147,7 +146,7 @@ function description(method) {
       </button>
     </div>
     <div v-if="front" class="operation-info">
-      <span>前台方式需要目标窗口可见</span>
+      <span>系统控件需要前台窗口</span>
       <button class="textlink" @click="link.returnToSource">置前</button>
     </div>
     <div

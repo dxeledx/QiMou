@@ -260,7 +260,7 @@ class Host:
             self.emit(name, packet)
 
     def control_status(self):
-        return dict(post=self.moves.ready, accessibility=self.moves.ready, version="3.3.0",
+        return dict(post=self.moves.ready, accessibility=self.moves.ready, version="3.4.0",
                     path=str(VENDOR), connected=bool(self.target))
 
     def change(self, target=None, image=None, label=""):
@@ -380,7 +380,7 @@ class Host:
         if op == "seriesNext":
             return series.advance()
         if op == "seriesCheck":
-            if series.route in ("mouse", "ax") and win32gui.GetForegroundWindow() != target[0]:
+            if series.route == "ax" and win32gui.GetForegroundWindow() != target[0]:
                 series.pending = None
                 return dict(state="front")
             try:
@@ -624,6 +624,8 @@ class Host:
                 return dict(defer="等待本手引擎结果")
             return self.moves.play(self.target, data)
         elif op in ("reviewHand", "landHand", "closeHand"):
+            if op != "closeHand" and (self.paused or not self.engine.valid(data)):
+                return dict(retired=True)
             return self.moves.recover(op, self.target, data, lambda image: self.scan(image, self.rect))
         else:
             raise ValueError("未知操作")
@@ -633,6 +635,10 @@ class Host:
 def main(test=None):
     capture.user.SetProcessDpiAwarenessContext(-4)
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
+    # 只配置本进程创建的 WebView2，避免失焦、被遮挡时走棋回读和续盘定时器被一起降频。
+    flags = " --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
+    env = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+    os.environ[env] = os.environ.get(env, "") + flags
     host = Host()
     dpi = capture.user.GetDpiForSystem() / 96
     width = min(1320, int(capture.user.GetSystemMetrics(0)/dpi)-40)
