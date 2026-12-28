@@ -43,19 +43,31 @@ export function selectedGrid(frame, previous, move) {
 // 任一条件被破坏时丢弃已累计的票；宿主还会再次校验时效、几何、共享会话和手次。
 export function landingVote(previous, move) {
   let sequence = 0,
-    votes = 0
+    votes = 0,
+    kind = ''
   return (answer) => {
+    // 两点都被吞掉时，原棋子不能有任何选中、抬起或移动迹象。与补终点分开计票。
+    const type = answer?.selected
+      ? 'selected'
+      : answer?.unchanged
+        ? 'unchanged'
+        : ''
     const grid =
-      answer?.selected &&
+      type &&
       Number.isSafeInteger(answer.sequence) &&
       answer.sequence > sequence &&
       selectedGrid(answer.frame, previous, move)
     if (!grid) {
       votes = 0
+      kind = ''
       return null
     }
+    if (kind !== type) votes = 0
+    kind = type
     sequence = answer.sequence
-    if (++votes < 2 || !answer.permit) return null
-    return { permit: answer.permit, sequence, grid }
+    if (++votes < (type === 'selected' ? 2 : 3) || !answer.permit) return null
+    const proof = { permit: answer.permit, sequence, grid }
+    if (type === 'unchanged') proof.repeatPair = true
+    return proof
   }
 }

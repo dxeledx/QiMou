@@ -1,4 +1,6 @@
 <script setup>
+import BoardGround from './BoardGround.vue'
+import { boardOf, glaze } from './boards.js'
 import { ref, inject, computed, watch, onMounted, onUnmounted } from 'vue'
 import {
   roleAt,
@@ -30,6 +32,7 @@ const {
   pushArrow,
   inspectSquare,
   copyFen,
+  openDialog,
 } = inject('studio')
 const localMenu = ref(null),
   cursor = ref(-1)
@@ -52,7 +55,7 @@ function openMenu(e, i) {
   localMenu.value = {
     i,
     x: Math.max(5, Math.min(window.innerWidth - 208, e.clientX)),
-    y: Math.max(5, Math.min(window.innerHeight - 270, e.clientY)),
+    y: Math.max(5, Math.min(window.innerHeight - 326, e.clientY)),
   }
 }
 function handleKey(ev) {
@@ -87,6 +90,7 @@ function action(name) {
   if (name === 'copy') copyFen()
   else if (name === 'mark') pushArrow(i, i)
   else if (name === 'flip') s.flipped = !s.flipped
+  else if (name === 'look') openDialog('settings', 'display')
   else inspectSquare(i, name)
 }
 function outside(ev) {
@@ -100,12 +104,15 @@ const board = ref(),
   hover = ref(-1)
 const x = (i) => 76 + col(atView(i, s.flipped)) * 100
 const y = (i) => 76 + row(atView(i, s.flipped)) * 100
+// 预览只取对话框里的草稿，取消不会覆盖用户原来的方案。
+const look = computed(() => (s.modal === 'settings' ? s.form : prefs))
+const theme = computed(() => boardOf(look.value.surface))
 const arrowColor = computed(() =>
   prefs.arrowTone === 'blue'
     ? '#195da4'
     : prefs.arrowTone === 'violet'
       ? '#8b40ac'
-      : prefs.surface === 'jade'
+      : theme.value.dark
         ? '#79f6ca'
         : '#00735c',
 )
@@ -116,7 +123,14 @@ const last = computed(() => {
   const m = s.preview ? s.preview.seq[s.preview.index - 1] : current.value.move
   return m && !s.editing ? parseMove(m) : []
 })
-const ink = (c) => (side(c) === 'red' ? '#ac281c' : '#242223')
+const ink = (c) =>
+  side(c) === 'red'
+    ? theme.value.red || '#ac281c'
+    : theme.value.disc === 'onyx' && discs.value !== 'onyx'
+      ? '#19232f'
+      : theme.value.black || '#242223'
+const face = (c) =>
+  discs.value === 'onyx' && side(c) === 'red' ? 'porcelain' : discs.value
 const chars = {
   K: '帥',
   k: '將',
@@ -281,15 +295,12 @@ function teamText(c, i) {
     coord(i)
   )
 }
-const discs = computed(() =>
-  prefs.pieceType && prefs.pieceType !== 'classic'
-    ? prefs.pieceType
-    : prefs.surface === 'jade'
-      ? 'porcelain'
-      : prefs.surface === 'paper'
-        ? 'paper'
-        : 'wood',
-)
+const discs = computed(() => {
+  const choice = look.value.pieceType
+  return ['wood', 'porcelain', 'paper'].includes(choice)
+    ? choice
+    : theme.value.disc
+})
 </script>
 <template>
   <svg
@@ -312,16 +323,18 @@ const discs = computed(() =>
     @lostpointercapture="drag = null"
   >
     <defs>
-      <linearGradient id="maple" x2=".82" y2="1">
-        <stop stop-color="#f8dbab" />
-        <stop offset=".51" stop-color="#f2cb90" />
-        <stop offset="1" stop-color="#e7b976" />
-      </linearGradient>
-      <linearGradient id="jade" x2=".78" y2="1">
-        <stop stop-color="#225e54" />
-        <stop offset=".49" stop-color="#174a43" />
-        <stop offset="1" stop-color="#0c3835" />
-      </linearGradient>
+      <radialGradient
+        v-for="(stops, key) in glaze"
+        :key="key"
+        :id="key"
+        cx=".37"
+        cy=".24"
+        r=".79"
+      >
+        <stop :stop-color="stops[0]" />
+        <stop offset=".78" :stop-color="stops[1]" />
+        <stop offset="1" :stop-color="stops[2]" />
+      </radialGradient>
       <linearGradient id="paper" x2=".9" y2="1">
         <stop stop-color="#faf7ee" />
         <stop offset="1" stop-color="#e9e3d6" />
@@ -345,22 +358,6 @@ const discs = computed(() =>
         <stop stop-color="#e6eee6" />
         <stop offset="1" stop-color="#77978a" />
       </linearGradient>
-      <pattern
-        id="grain"
-        width="200"
-        height="530"
-        patternUnits="userSpaceOnUse"
-      >
-        <path
-          v-for="n in 24"
-          :key="n"
-          :d="'M' + n * 8.5 + ' -4 q' + ((n % 4) - 2) * 7 + ' 117 0 267 t0 275'"
-          :stroke="n % 2 ? '#9a5619' : '#fff4db'"
-          :stroke-width="((n % 5) + 1) * 0.73"
-          opacity=".054"
-          fill="none"
-        />
-      </pattern>
       <g id="medallion" fill="none" stroke="currentColor">
         <circle r="31" stroke-width="1.25" />
         <circle r="28" stroke-width="1" />
@@ -391,35 +388,8 @@ const discs = computed(() =>
         />
       </marker>
     </defs>
-    <rect
-      x="1"
-      y="1"
-      width="950"
-      height="1050"
-      rx="22"
-      :fill="'url(#' + prefs.surface + ')'"
-      stroke="#4e2d1826"
-      stroke-width="2"
-    />
-    <rect
-      v-if="prefs.surface === 'maple'"
-      x="2"
-      y="2"
-      width="948"
-      height="1048"
-      rx="21"
-      fill="url(#grain)"
-    />
-    <g
-      :style="{
-        color:
-          prefs.surface === 'jade'
-            ? '#bfd7bc'
-            : prefs.surface === 'paper'
-              ? '#48473f'
-              : '#75491d',
-      }"
-    >
+    <BoardGround uid="table" :kind="look.surface" />
+    <g :style="{ color: theme.ink }">
       <g stroke="currentColor" fill="none" stroke-width="2.4" opacity=".82">
         <rect x="67" y="67" width="818" height="918" stroke-width="3" />
         <path
@@ -445,7 +415,7 @@ const discs = computed(() =>
       <g
         fill="currentColor"
         text-anchor="middle"
-        opacity=".74"
+        :opacity="theme.wash ? 0.92 : 0.74"
         class="board-kai"
       >
         <text x="269" y="546" font-size="55">楚　河</text>
@@ -460,7 +430,7 @@ const discs = computed(() =>
         opacity=".9"
       >
         <g v-if="prefs.coordinates === 'iccs'">
-          <text v-for="i in ranks" :key="i" x="16" :y="82 + 100 * i">
+          <text v-for="i in ranks" :key="i" x="18" :y="82 + 100 * i">
             {{ s.flipped ? i : 9 - i }}
           </text>
         </g>
@@ -474,7 +444,7 @@ const discs = computed(() =>
                   : i + 1
             }}
           </text>
-          <text :x="76 + 100 * i" y="1045">
+          <text :x="76 + 100 * i" :y="theme.wash ? 1040 : 1045">
             {{
               prefs.coordinates === 'iccs'
                 ? String.fromCharCode(97 + (s.flipped ? 8 - i : i))
@@ -518,15 +488,25 @@ const discs = computed(() =>
       <circle
         cy="3"
         r="44"
-        :fill="discs === 'wood' ? 'url(#rim)' : 'url(#porcelain-rim)'"
+        :fill="
+          ['wood', 'onyx', 'amber'].includes(discs)
+            ? 'url(#rim)'
+            : 'url(#porcelain-rim)'
+        "
         stroke="#422d1944"
         stroke-width="1.8"
       />
       <circle
         cy="-1"
         r="42.3"
-        :fill="'url(#' + discs + ')'"
-        :stroke="s.selected === i ? '#0da273' : '#fff5d4'"
+        :fill="'url(#' + face(c) + ')'"
+        :stroke="
+          s.selected === i
+            ? '#0da273'
+            : face(c) === 'onyx'
+              ? '#d4ac67'
+              : '#fff5d4'
+        "
         :stroke-width="s.selected === i ? 5 : 1.8"
       />
       <circle
@@ -692,6 +672,7 @@ const discs = computed(() =>
     </button>
     <button @click="action('exclude')" :disabled="!canStudy">排除此落点</button>
     <hr />
+    <button @click="action('look')">棋盘与外观</button>
     <button @click="action('copy')">复制当前局面</button
     ><button @click="action('flip')">翻转棋盘</button>
   </section>
@@ -723,7 +704,7 @@ const discs = computed(() =>
   filter: drop-shadow(0 4px 7px rgba(68, 42, 6, 0.09));
 }
 .board-kai {
-  font-family: 'STKaiti', 'Kaiti SC', 'Songti SC', 'STSong', serif;
+  font-family: 'STKaiti', 'Kaiti SC', 'KaiTi', 'Songti SC', 'STSong', serif;
 }
 .man {
   cursor: pointer;

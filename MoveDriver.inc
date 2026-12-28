@@ -58,7 +58,7 @@
     NSString *problem=[self inputError:inputRoute];if(problem)return problem;
     if(!CGRectEqualToRect(bounds,visibleBounds(mirrorID,mirrorPID)))
         return @"等待投屏窗口位置稳定";
-    if([self usesWindowEvents])return nil;
+    if([self usesWindowEvents]||[inputRoute isEqual:@"mouse"])return nil;
     if([self inputUnavailable])return @"等待原投屏回到前台";
     if(!insideSelectedWindow(pair.source,mirrorID)||!insideSelectedWindow(pair.destination,mirrorID))
         return @"等待投屏棋盘无遮挡";
@@ -274,7 +274,10 @@
     if(ax&&!canPressSquares(pair,mirrorPID,maximum)){
         reply(nil,@"该游戏没有可按下的独立棋格，请选择后台点击");return;
     }
-    if(![self sendBoardPoint:pair.source bounds:rect]){
+    // 选子时若在后台，整手保持窗口定向。用户中途切回原游戏也不升级为全局鼠标。
+    BOOL directed=[inputRoute isEqual:@"mouse"]&&
+        (!frontPoint(mirrorPID,mirrorID,pair.source)||!frontPoint(mirrorPID,mirrorID,pair.destination));
+    if(!(directed?postWindowClick(pair.source,mirrorID,mirrorPID,rect):[self sendBoardPoint:pair.source bounds:rect])){
         reply(@{@"defer":@"未能发送选子点击"},nil);return;
     }
     ++inputSequence;
@@ -312,13 +315,14 @@
                 partial(@"选子后棋盘变化，等待清晰画面");return;
             }
         }
-        if(![self sendBoardPoint:pair.destination bounds:rect]){partial(@"起点已发送，正在核对落点");return;}
+        if(!(directed?postWindowClick(pair.destination,self->mirrorID,self->mirrorPID,rect):[self sendBoardPoint:pair.destination bounds:rect])){partial(@"起点已发送，正在核对落点");return;}
         hand->sourceOnly=NO;hand->pairedAt=CACurrentMediaTime();self->postedFen=hand->fen;
-        // 投递成功只能证明两个点都离开了本进程。定向模式保留短期视觉基线，若目标仅收到起点，
-        // 让普通跟随帧报告独立的选中信号；绝不因为等待超时而重复整手。
-        if(![self usesWindowEvents]||!self->engineSession){
+        // 两个事件已投递并不代表游戏已响应。保留短期指纹，只允许由同步层发起有界的独立复核。
+        hand->audit=(directed||[self usesWindowEvents]||[self->inputRoute isEqual:@"mouse"])&&
+                    self->engineSession&&hand->baseline&&self->studioControl;
+        if(!hand->audit){
             hand->consumed=YES;hand->baseline.reset();hand->frame=nil;
         }
-        reply(@{@"phase":@"pair",@"hand":hand->token},nil);
+        reply(@{@"phase":@"pair",@"hand":hand->token,@"inspect":@(hand->audit)},nil);
     });
 }

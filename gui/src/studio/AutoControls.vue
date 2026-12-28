@@ -11,7 +11,7 @@ const methods = [
     '向原窗口发送点击。后台时仅给这次窗口事件带上 ⌘ 标记，不按下键盘上的按键。',
   ],
   ['direct', '窗口直送', '不带修饰键，适合自行接受后台点击的客户端。'],
-  ['mouse', '前台鼠标', '使用系统鼠标，目标窗口须在前台且无遮挡。'],
+  ['mouse', '前台鼠标', '前台按原方式点击，失焦时改为后台点击，不抢回焦点。'],
   ['ax', '系统控件', '在前台按下可访问的棋格或按钮，不适用于整块画布。'],
   [
     'adb',
@@ -28,8 +28,7 @@ const phone = computed(
 )
 const front = computed(
   () =>
-    (c.armed.value && ['mouse', 'ax'].includes(u.route)) ||
-    (r.armed && ['mouse', 'ax'].includes(u.roundRoute)),
+    (c.armed.value && u.route === 'ax') || (r.armed && u.roundRoute === 'ax'),
 )
 function toggle(channel, event) {
   // 原生授权可能被拒绝。开关只显示宿主已经确认的状态。
@@ -155,7 +154,7 @@ function description(method) {
       </button>
     </div>
     <div v-if="front" class="operation-info">
-      <span>前台方式需要目标窗口可见</span>
+      <span>系统控件需要前台窗口</span>
       <button class="textlink" @click="link.returnToSource">置前</button>
     </div>
     <div

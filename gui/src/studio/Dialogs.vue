@@ -1,4 +1,5 @@
 <script setup>
+import BoardGallery from './BoardGallery.vue'
 import BookDesk from './BookDesk.vue'
 import League from './League.vue'
 import TimeControl from './TimeControl.vue'
@@ -541,6 +542,13 @@ const commands = [
             </details>
           </template>
           <template v-else-if="tab === 'display'">
+            <div class="row spread">
+              <b>棋盘主题</b>
+              <button class="quiet preview-look" title="松开回到设置">
+                按住预览
+              </button>
+            </div>
+            <BoardGallery v-model="s.form.surface" />
             <label class="field"
               >界面字号<select v-model.number="s.form.scale">
                 <option v-for="n in [95, 100, 110, 120]" :value="n">
@@ -610,13 +618,6 @@ const commands = [
                 <option value="auto">跟随系统</option>
                 <option value="light">浅色</option>
                 <option value="dark">深色</option>
-              </select></label
-            >
-            <label class="field"
-              >棋盘<select v-model="s.form.surface">
-                <option value="maple">暖枫木</option>
-                <option value="jade">青玉</option>
-                <option value="paper">素笺</option>
               </select></label
             >
             <label class="field"

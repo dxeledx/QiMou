@@ -248,6 +248,10 @@ for (const [kind, actual, hasPonder, fastHit] of [
     assert.equal(f.studio.e.delivery, null)
     assert.equal(f.studio.s.doc.nodes.length, 2)
     assert.equal(f.studio.current.value.score, undefined)
+    assert.equal(f.studio.meterText.value, '上手 +31')
+    assert.equal(f.studio.meterScore.value.back, 1)
+    assert(f.studio.meterHeight.value > 50)
+    assert.equal(f.studio.evalOf.value, null)
     assert.equal(f.studio.pos.value.turn, 'black')
     assert.equal(
       f.searches.some((x) => x.role === 'scout'),

@@ -565,6 +565,14 @@ typedef void (^Reply)(id,NSString *);
         self->mirrorConfig.minimumFrameInterval=CMTimeMake(1,MAX(16,self->streamRate+4));
         [self->stream updateConfiguration:self->mirrorConfig completionHandler:nil];
     });
+    // 失焦的静态窗口可能只发空闲通知。仅在有独立取帧请求时重申原窗口过滤器，
+    // 不能将缓存或空闲通知当作新帧，也不创建第二次录屏授权。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,460*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if(!self->waitingFrame||serial!=self->frameRequest||!self->selectedFilter||
+           self->suspended||self->restoringFilter||self->paused||
+           CGRectIsEmpty(visibleBounds(self->mirrorID,self->mirrorPID)))return;
+        [self->stream updateContentFilter:self->selectedFilter completionHandler:^(NSError *error){}];
+    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,850*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         if(serial==self->frameRequest&&self->waitingFrame){
             ++self->refreshFailures;

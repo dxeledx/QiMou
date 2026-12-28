@@ -296,7 +296,9 @@
                         }
                         doneClick(YES);
                     }else if(directed)doneClick(postWindowClick(pt,self->mirrorID,self->mirrorPID,rect,[self->seriesRoute isEqual:@"window"]));
-                    else doneClick([self->seriesRoute isEqual:@"mouse"]&&postClick(pt));
+                    else doneClick([self->seriesRoute isEqual:@"mouse"]&&
+                        (frontPoint(self->mirrorPID,self->mirrorID,pt)?postClick(pt):
+                        postWindowClick(pt,self->mirrorID,self->mirrorPID,rect)));
                 });
             }
         });

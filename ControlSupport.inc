@@ -20,7 +20,7 @@
         [app activateWithOptions:0];
     }
 }
-// 只有兼容鼠标和控件按下依赖前台。窗口定向事件由系统按选定的进程与窗口号分派。
+// 只有控件按下始终依赖前台。窗口定向事件由系统按选定的进程与窗口号分派。
 -(BOOL)usesWindowEvents {
     return isWindowRoute(inputRoute);
 }
@@ -30,7 +30,8 @@
 -(BOOL)sendBoardPoint:(CGPoint)pt bounds:(CGRect)rect {
     if([self usesWindowEvents])return postWindowClick(pt,mirrorID,mirrorPID,rect,[inputRoute isEqual:@"window"]);
     if([inputRoute isEqual:@"ax"])return pressSquare(pt,mirrorPID,MIN(rect.size.width,rect.size.height)*.19);
-    return [inputRoute isEqual:@"mouse"]&&postClick(pt);
+    if(![inputRoute isEqual:@"mouse"])return NO;
+    return frontPoint(mirrorPID,mirrorID,pt)?postClick(pt):postWindowClick(pt,mirrorID,mirrorPID,rect);
 }
 -(NSString *)inputError:(NSString *)route {
     if(!validInputRoute(route))return @"请选择点击方式";

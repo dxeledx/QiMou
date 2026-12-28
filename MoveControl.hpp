@@ -62,13 +62,13 @@ static bool chessCoordinates(NSDictionary *frame,NSArray *fitted,NSString *uci,B
 }
 
 static bool isWindowRoute(NSString *route){return [route isEqual:@"window"]||[route isEqual:@"direct"];}
-static bool needsForeground(NSString *route){return [route isEqual:@"mouse"]||[route isEqual:@"ax"];}
-static bool validInputRoute(NSString *route){return isWindowRoute(route)||needsForeground(route)||[route isEqual:@"adb"];}
+static bool needsForeground(NSString *route){return [route isEqual:@"ax"];}
+static bool validInputRoute(NSString *route){return isWindowRoute(route)||[route isEqual:@"mouse"]||[route isEqual:@"ax"]||[route isEqual:@"adb"];}
 
 // 定向事件同时绑定窗口号和所属进程。屏幕坐标只参与换算，不移动指针，也不激活窗口。
 // NSEvent 转成 CGEvent 时会按主屏高度翻转 y。这里传入相对窗口左上角的逻辑点，
 // 保留窗口内坐标与窗口标识；再设置全局 location 会丢掉 AppKit 的局部命中信息。
-static bool postWindowClick(CGPoint p,CGWindowID window,pid_t owner,CGRect expected,bool background=true) {
+static bool postWindowClick(CGPoint p,CGWindowID window,pid_t owner,CGRect expected,bool background=true,int dwellMs=42) {
     if(!window||owner<=0||owner==getpid()||!NSThread.isMainThread||
        !CGRectEqualToRect(visibleBounds(window,owner),expected)||
        !CGRectContainsPoint(CGRectInset(expected,1,1),p)||!CGPreflightPostEventAccess())return false;
@@ -88,7 +88,7 @@ static bool postWindowClick(CGPoint p,CGWindowID window,pid_t owner,CGRect expec
     const double start=NSProcessInfo.processInfo.systemUptime;
     auto make=[&](bool down)->CGEventRef {
         NSEvent *event=[NSEvent mouseEventWithType:down?NSEventTypeLeftMouseDown:NSEventTypeLeftMouseUp
-            location:local modifierFlags:modifiers timestamp:start+(down?0:.042)
+            location:local modifierFlags:modifiers timestamp:start+(down?0:dwellMs/1000.)
             windowNumber:window context:nil eventNumber:0 clickCount:1 pressure:down?1:0];
         if(!event.CGEvent || event.windowNumber!=window)return nullptr;
         CGEventRef copy=CGEventCreateCopy(event.CGEvent);
@@ -105,13 +105,19 @@ static bool postWindowClick(CGPoint p,CGWindowID window,pid_t owner,CGRect expec
     CGEventPostToPid(owner,down);
     CFRelease(down);
     // 急停只撤销尚未开始的点。已按下的点必须向同一个窗口松开，防止留下按住状态。
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,42*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,dwellMs*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         if(!CGRectIsEmpty(selectedBounds(window,owner,false)))CGEventPostToPid(owner,up);
         CFRelease(up);
     });
     return true;
 }
 
+// 兼容鼠标失焦或被遮住后仅投到所选进程，不能抢焦点或把真实鼠标点到覆盖层。
+static bool frontPoint(pid_t owner,CGWindowID window,CGPoint p){
+    return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==owner &&
+        insideSelectedWindow(p,window)&&!NSEvent.pressedMouseButtons&&
+        !(NSEvent.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagControl|NSEventModifierFlagShift));
+}
 // 只有用户明确选择兼容鼠标时才向全局输入流投递。定向投递失败绝不改走这条路径。
 static bool postClick(CGPoint pt) {
     CGEventRef down=CGEventCreateMouseEvent(NULL,kCGEventLeftMouseDown,pt,kCGMouseButtonLeft);

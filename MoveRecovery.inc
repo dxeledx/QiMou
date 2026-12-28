@@ -19,7 +19,7 @@
     QMMoveHand *h=currentHand;
     if(!h||h->sourceOnly||h->consumed||h->selectionObserved||!h->baseline||
        !h->pairedAt||time<h->pairedAt+.6||time-h->started>=10||CACurrentMediaTime()-time>.85||
-       ![self usesWindowEvents]||![postedFen isEqual:h->fen]||h->session!=sourceSession||
+       !h->audit||![postedFen isEqual:h->fen]||h->session!=sourceSession||
        !armedKey||moveHeld||paused||suspended||inputInFlight)return nil;
     const int from=MoveEvidence::squareIndex(h->move,h->flipped);
     const bool lifted=MoveEvidence::lifted(frame[@"jj"][@"squares"],from)||MoveEvidence::lifted(frame[@"woodCheck"],from);
@@ -32,7 +32,7 @@
     return h->token;
 }
 -(BOOL)mayLand:(QMMoveHand*)h {
-    return h&&h==currentHand&&(h->sourceOnly||(h->selectionObserved&&[postedFen isEqual:h->fen]))&&
+    return h&&h==currentHand&&(h->sourceOnly||((h->selectionObserved||h->audit)&&[postedFen isEqual:h->fen]))&&
            !h->consumed&&h->baseline&&
            h->session==sourceSession&&armedKey&&!moveHeld&&!paused&&!suspended&&stream&&latest&&
            !inputInFlight&&!seriesDelivering&&(!matchAt||CACurrentMediaTime()-matchAt>=2.5)&&
@@ -42,7 +42,7 @@
 }
 -(void)reviewHand:(NSDictionary*)a reply:(Reply)reply {
     QMMoveHand *h=currentHand;
-    if(![self ownsHand:h options:a]||(!h->sourceOnly&&!h->selectionObserved)||h->consumed||h->checks>=5){
+    if(![self ownsHand:h options:a]||(!h->sourceOnly&&!h->selectionObserved&&!h->audit)||h->consumed||h->checks>=5){
         reply(@{@"retired":@YES},nil);return;
     }
     NSString *access=[self inputError:inputRoute];
@@ -84,16 +84,21 @@
                     bool raised=MoveEvidence::lifted(fresh[@"jj"][@"squares"],originIndex)||
                                 MoveEvidence::lifted(fresh[@"woodCheck"],originIndex);
                     bool selected=MoveEvidence::selected(h->baseline,next,originIndex,raised);
-                    bool same=h->votes&&epoch==h->epoch&&CGRectEqualToRect(h->bounds,rect)&&
+                    if(selected)h->selectionObserved=YES;
+                    const int dest=MoveEvidence::squareIndex(h->move,h->flipped,2);
+                    const bool repeat=h->audit&&!h->selectionObserved&&!h->sourceOnly&&
+                        stamp-h->pairedAt>=1.2&&MoveEvidence::unchanged(h->baseline,next,originIndex,dest,fresh);
+                    bool same=h->votes&&h->repeatPair==repeat&&epoch==h->epoch&&CGRectEqualToRect(h->bounds,rect)&&
                               stamp-h->lastStamp<2.2&&MoveEvidence::consistent(h->seen,next,originIndex);
                     if(!same){h->votes=0;h->firstVote=stamp;}
-                    h->votes=selected?h->votes+1:0;
+                    h->repeatPair=repeat;h->votes=(selected||repeat)?h->votes+1:0;
                     h->sequence=seq;h->lastStamp=stamp;h->bounds=rect;
                     h->epoch=epoch;h->seen=next;h->frame=fresh;
-                    if(h->votes>=2&&stamp-h->firstVote>=.16)
+                    if((selected&&h->votes>=2&&stamp-h->firstVote>=.16)||
+                       (repeat&&h->votes>=3&&stamp-h->firstVote>=.68&&stamp-h->pairedAt>=2.05))
                         h->permit=NSUUID.UUID.UUIDString;
                     // 识别结果交给原有棋规层验证整盘；回执只能绑定本手的原始着法。
-                    reply(@{@"frame":fresh,@"sequence":@(seq),@"selected":@(selected),
+                    reply(@{@"frame":fresh,@"sequence":@(seq),@"selected":@(selected),@"unchanged":@(repeat),
                             @"permit":h->permit?:@""},nil);
                 });
             }
@@ -103,6 +108,8 @@
 -(void)landHand:(NSDictionary*)a reply:(Reply)reply {
     QMMoveHand *h=currentHand;
     if(![self ownsHand:h options:a]||![self mayLand:h]||h->reviewing||
+       h->repeatPair!=[a[@"repeatPair"]boolValue]||
+       (h->repeatPair&&(!h->audit||h->votes<3||h->selectionObserved||h->sourceOnly))||
        ![h->permit isEqual:a[@"permit"]]||h->votes<2||h->epoch!=inputEpoch.load()||
        h->sequence!=[a[@"sequence"]unsignedIntegerValue]||CACurrentMediaTime()-h->lastStamp>.9){
         reply(@{@"landed":@NO},nil);return;
@@ -118,14 +125,45 @@
     if(captureSequence!=h->sequence){
         int originIndex=MoveEvidence::squareIndex(h->move,h->flipped);
         auto last=MoveEvidence::capture(latest,h->frame);
-        if(!MoveEvidence::consistent(h->seen,last,originIndex)||!MoveEvidence::selected(h->baseline,last,originIndex,true)){
+        const int dest=MoveEvidence::squareIndex(h->move,h->flipped,2);
+        const bool valid=h->repeatPair?MoveEvidence::unchanged(h->baseline,last,originIndex,dest,h->frame):
+            MoveEvidence::selected(h->baseline,last,originIndex,true);
+        if(!valid||!MoveEvidence::consistent(h->seen,last,originIndex)){
             h->permit=nil;h->votes=0;reply(@{@"landed":@NO},nil);return;
         }
     }
-    // 先消费凭据再投递。无论最初只发了起点，还是目标吞掉了第二个点，
-    // 都只允许在确认原子仍选中时补一次终点，不存在重发起点的路径。
+    // 先消费原生凭据。重试始终在原进程内慢速定向，不能抢前台、切换设备或开启下一轮重试。
     h->consumed=YES;h->permit=nil;
-    const BOOL sent=[self sendBoardPoint:pair.destination bounds:h->bounds];
+    if(h->repeatPair){
+        const BOOL background=![inputRoute isEqual:@"direct"];
+        if(!postWindowClick(pair.source,mirrorID,mirrorPID,h->bounds,background,78)){
+            reply(@{@"retired":@YES},nil);return;
+        }
+        ++inputSequence;
+        NSString *request=NSUUID.UUID.UUIDString;
+        inputInFlight=request;
+        const int scanVersion=version.load();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,390*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            const bool owns=[request isEqual:self->inputInFlight];
+            if(owns){self->inputInFlight=nil;self->releasedAfter=CACurrentMediaTime()+.13;}
+            bool ok=owns&&[self ownsHand:h options:a]&&h->epoch==self->inputEpoch.load()&&
+                scanVersion==self->version.load()&&[self->lastFen isEqual:h->fen]&&
+                [self->lastBest isEqual:h->move]&&[self->searchTask isEqual:h->task]&&
+                [self->postedFen isEqual:h->fen]&&![self ensureWindow:h->bounds taps:pair]&&
+                CACurrentMediaTime()-h->lastStamp<1.3;
+            if(ok){
+                auto latestBoard=MoveEvidence::capture(self->latest,h->frame);
+                ok=!MoveEvidence::changedUnderMove(h->baseline,latestBoard,
+                    MoveEvidence::squareIndex(h->move,h->flipped),MoveEvidence::squareIndex(h->move,h->flipped,2))&&
+                    postWindowClick(pair.destination,self->mirrorID,self->mirrorPID,h->bounds,background,70);
+            }
+            h->seen.reset();h->baseline.reset();h->frame=nil;
+            reply(@{@"landed":@(ok),@"retired":@YES},nil);
+        });
+        return;
+    }
+    const BOOL sent=h->audit?postWindowClick(pair.destination,mirrorID,mirrorPID,h->bounds,![inputRoute isEqual:@"direct"],70):
+        [self sendBoardPoint:pair.destination bounds:h->bounds];
     releasedAfter=CACurrentMediaTime()+.09;
     if(sent){
         ++inputSequence;h->sourceOnly=NO;postedFen=h->fen;

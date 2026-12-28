@@ -38,24 +38,9 @@ const {
 } = api
 const ui = link.ui
 // 色条沿红黑座位排列，数字取我方视角。两者分别计算，避免重复翻转。
-// 重算同一局时，色条保留上一次已完成的评估。数字、主线和箭头只采用本次正式结果。
-const meterScore = computed(
-  () =>
-    score.value ||
-    (current.value.score?.model === e.model ? current.value.score : null),
-)
-const value = computed(() =>
-  meterScore.value
-    ? Math.round(50 + 47 * Math.tanh(meterScore.value.cp / 620))
-    : 50,
-)
-const desc = computed(() =>
-  score.value
-    ? scoreText(score.value)
-    : e.phase === 'thinking'
-      ? '计算中'
-      : '暂无评分',
-)
+const meterScore = api.meterScore
+const value = api.meterHeight
+const desc = api.meterText
 const suggestion = computed(() => {
   const m =
     e.fen === current.value.fen
@@ -133,10 +118,13 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
             result || (!ui.mode || ui.known ? suggestion : '')
           }}</strong>
           <span class="spacer"></span
-          ><b :class="scoreTone(score)" title="我方得分">{{ desc }}</b>
+          ><b :class="scoreTone(meterScore)" title="我方得分">{{ desc }}</b>
         </div>
         <div class="game-board">
-          <div class="meter" :class="{ flipped: s.flipped }">
+          <div
+            class="meter"
+            :class="{ flipped: s.flipped, unknown: !meterScore }"
+          >
             <div :style="{ height: value + '%' }"></div>
           </div>
           <Board />

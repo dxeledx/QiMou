@@ -94,6 +94,21 @@ static Delta difference(const Board &a,const Board &b,int cell){
     }
     return d;
 }
+// 重试整手只接受与投递前几乎完全一致的 90 格。按压、选中、换盘和明显压缩失真均不能放行。
+static bool unchanged(const Board &baseline,const Board &now,int origin,int dest,NSDictionary *frame) {
+    if(!sameGrid(baseline,now)||!CGSizeEqualToSize(baseline->imageSize,now->imageSize)||
+       frame[@"error"]||[frame[@"covered"]boolValue]||[frame[@"cached"]boolValue])return false;
+    for(NSArray *rows in @[frame[@"jj"][@"squares"]?:@[],frame[@"woodCheck"]?:@[]]){
+        for(NSArray *r in rows)if([r isKindOfClass:NSArray.class]&&r.count>6&&[r[6]boolValue])return false;
+    }
+    int total=0;
+    for(int i=0;i<90;++i){
+        auto d=difference(baseline,now,i);
+        const int pixels=d.core+d.ring;
+        if(pixels>((i==origin||i==dest)?4:9)||(total+=pixels)>105)return false;
+    }
+    return true;
+}
 static bool selected(const Board &baseline,const Board &now,int source,bool raised) {
     if(source<0||source>=90||!sameGrid(baseline,now))return false;
     Delta d=difference(baseline,now,source);
@@ -136,7 +151,7 @@ static bool changedUnderMove(const Board &before,const Board &now,int origin,int
 @interface QMMoveHand : NSObject {
 @public
     NSString *token,*move,*fen,*task,*permit;
-    BOOL flipped,sourceOnly,consumed,reviewing,selectionObserved;
+    BOOL flipped,sourceOnly,consumed,reviewing,selectionObserved,audit,repeatPair;
     NSUInteger session,sequence,votes;
     int epoch,checks;
     double started,lastStamp,firstVote,pairedAt;

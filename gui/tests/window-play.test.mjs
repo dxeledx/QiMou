@@ -1044,3 +1044,54 @@ test('同局中断后恢复有效凭据，开关保留并继续本手', async (t
   assert.deepEqual(f.sent, ['h7h9'])
   assert(f.play.armed.value)
 })
+
+for (const kind of [
+  '未响应',
+  '已走',
+  '遮挡',
+  '缓存',
+  '急停',
+  '选中',
+  '重复同帧',
+]) {
+  test('掉点回读 · ' + kind + '，只接受同手的独立证据', async (t) => {
+    const tick = playClock(t)
+    const actions = []
+    let seq = 0
+    const s = fixture(t, {
+      play: () => ({ phase: 'pair', hand: 'a', inspect: true }),
+      retry: () => true,
+      closeHand: () => true,
+      reviewHand: () => {
+        const frame = picture(kind === '已走' ? advance(start, 'h7h9') : start)
+        if (kind === '遮挡') frame.covered = true
+        if (kind === '缓存') frame.cached = true
+        return {
+          sequence: kind === '重复同帧' ? 1 : ++seq,
+          selected: kind === '选中',
+          unchanged: kind !== '选中',
+          frame,
+          permit: 'latest',
+        }
+      },
+      landHand: (data) => {
+        actions.push(data)
+        return { landed: true, retired: true }
+      },
+    })
+    await s.play.toggle()
+    await s.suggest('h7h9')
+    await tick(1800)
+    if (kind === '急停') s.play.off()
+    if (kind !== '选中') assert.equal(actions.length, 0)
+    await tick(61000)
+    assert.equal(actions.length, ['未响应', '选中'].includes(kind) ? 1 : 0)
+    if (actions.length) {
+      assert.equal(actions[0].hand, 'a')
+      assert.equal(actions[0].sequence, kind === '选中' ? 2 : 3)
+      assert.equal(!!actions[0].repeatPair, kind !== '选中')
+    }
+    assert(s.calls.filter((k) => k === 'reviewHand').length <= 5)
+    assert.equal(s.calls.filter((k) => k === 'play').length, 1)
+  })
+}

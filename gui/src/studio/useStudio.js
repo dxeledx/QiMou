@@ -277,7 +277,21 @@ export function useStudio() {
       if (ok) notify('已导出脱敏诊断')
     })
   }
+  // 评估与棋谱节点绑定。回退、换局、修改暗池或切换模型时不能把旧分数挪给另一盘。
+  // 弱引用缓存只供显示，局面库、复盘、推荐箭头和自动点击仍使用正式搜索结果。
+  const readings = reactive(new WeakMap())
   const engine = createEngine(native, prefs, {
+    onScore(fen, modelId, row) {
+      const node = current.value
+      if (node.fen !== fen || s.review || s.training || s.analysisFilter) return
+      readings.set(node, {
+        fen,
+        model: modelId,
+        cp: row.cp,
+        mate: row.mate,
+        depth: row.depth,
+      })
+    },
     trace,
     nativeClock: true,
     threadLimit: () =>
@@ -351,26 +365,46 @@ export function useStudio() {
     }
     return current.value.score?.model === e.model ? current.value.score : null
   })
-  // 等待应手或预测时只在分数条延续最近实盘估值，并明确标成上手。主推荐不会借用历史结果。
   const meterScore = computed(() => {
     if (s.editing || s.training || s.preview || s.review) return null
-    if (evalOf.value) return { ...evalOf.value, previous: false }
-    const at = current.value
-    if (at.score?.model === e.model) return { ...at.score, previous: false }
-    if (
-      link.ui.mode &&
-      at.parent >= 0 &&
-      at.move &&
-      !at.reveal &&
-      !at.capture &&
-      !at.pair
-    ) {
-      const prior = s.doc.nodes[at.parent]?.score
-      if (prior?.model === e.model && !prior.mate)
-        return { ...prior, previous: true }
+    const id = model.value.id
+    let node = current.value
+    // 预测命中后的局面才属于实盘。对手思考、刚揭子或连走两步时，标明最近实盘分的距离。
+    for (let back = 0; node && back <= 2; back++) {
+      const live = readings.get(node)
+      const saved = node.score?.model === id ? node.score : null
+      const now =
+        !back &&
+        e.model === id &&
+        e.fen === node.fen &&
+        !['forecast', 'scout'].includes(e.role) &&
+        !s.analysisFilter &&
+        (e.live[0] || e.pv[0])
+      const hit =
+        now && (e.best || !live || now.depth >= live.depth)
+          ? now
+          : live?.fen === node.fen && live.model === id
+            ? live
+            : saved
+      if (Number.isFinite(hit?.cp))
+        return { cp: hit.cp, mate: hit.mate, previous: back > 0, back }
+      if (!node.move || node.pair || node.source === 'gap' || node.parent < 0)
+        break
+      node = s.doc.nodes[node.parent]
     }
     return null
   })
+  const meterText = computed(() => {
+    const value = meterScore.value
+    if (!value)
+      return ['thinking', 'booting', 'recovering'].includes(e.phase)
+        ? '计算中'
+        : '待分析'
+    return ['', '上手 ', '前两手 '][value.back] + scoreText(value)
+  })
+  const meterHeight = computed(() =>
+    meterScore.value ? 50 + 47 * Math.tanh(meterScore.value.cp / 620) : 0,
+  )
   const result = computed(() => {
     if (s.doc.result !== '*' && !current.value.children.length)
       return s.doc.result === '1-0'
@@ -459,6 +493,7 @@ export function useStudio() {
   )
   function saveScore(node, entry, m) {
     if (!entry) return
+    readings.delete(node)
     node.score = {
       model: e.model,
       cp: entry.cp,
@@ -2418,6 +2453,8 @@ export function useStudio() {
     ...study,
     inspectSquare,
     meterScore,
+    meterText,
+    meterHeight,
     lab,
     sources,
     commitBanks,
