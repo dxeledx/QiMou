@@ -57,6 +57,7 @@ def check(host):
         wait(lambda: w.evaluate_js("!!document.querySelector('.study-board')"))
         # 测试环境使用自己指定翻子，便于验证手动输入的被吃暗子身份。
         w.run_js("""window.__captureReload = true
+          localStorage.removeItem('jq2:workspace-v3')
           localStorage.setItem('jq2:prefs', JSON.stringify({reveal: 'free'}))
           location.reload()""")
 
@@ -91,7 +92,7 @@ def check(host):
           return document.querySelector('.capture-row[data-side=red] small').textContent.trim() === '0 枚' &&
             token.closest('.capture-row').dataset.side === 'black' &&
             !document.querySelector('details.capture-list, details.analysis-tools') &&
-            document.querySelector('.analysis-tools .switch').offsetHeight > 0 &&
+            document.querySelector('.auto-analysis .switch').offsetHeight > 0 &&
             token.offsetHeight > 0 && getComputedStyle(token).color ===
               getComputedStyle(document.querySelector('.material-row b.black')).color &&
             getComputedStyle(token).borderColor === getComputedStyle(token).color

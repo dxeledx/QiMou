@@ -36,8 +36,11 @@ export function useSeries({
     triggered: false,
     checkingButton: false,
     settling: false,
+    diagnostic: null,
     selecting: -1,
+    phoneChoices: [],
     changing: '',
+    chooseDevice: false,
     checking: false,
   })
   let loadedSlot = ''
@@ -107,6 +110,52 @@ export function useSeries({
     state.clicked = []
     state.shot = null
     state.testing = []
+  }
+  async function check(prompt = false) {
+    try {
+      state.diagnostic = await native(
+        prompt ? 'controlRequest' : 'controlState',
+        { method: state.diagnostic?.accessibility ? 'mouse' : ui.route },
+      )
+      const ok =
+        ui.route === 'ax'
+          ? state.diagnostic.accessibility
+          : state.diagnostic.post
+      if (
+        ok &&
+        control.needsPermission.value &&
+        !control.armed.value &&
+        !control.arming.value
+      )
+        control.off('控制权限已生效，请手动开启自动走棋')
+    } catch (e) {
+      notify(e.message || String(e), true)
+    }
+  }
+  function deviceBusy() {
+    return (
+      (ui.route === 'adb' && (control.armed.value || control.arming?.value)) ||
+      (ui.roundRoute === 'adb' && (state.armed || state.arming))
+    )
+  }
+  async function phoneList() {
+    if (state.checking || deviceBusy()) return
+    const session = ui.session
+    ui.device = ''
+    state.phoneChoices = []
+    state.checking = true
+    try {
+      const devices = await native('androidDevices')
+      if (session !== ui.session || deviceBusy()) return
+      if (!Array.isArray(devices) || !devices.length)
+        throw Error('未检测到已授权的安卓设备，请检查数据线和 USB 调试授权')
+      state.phoneChoices = devices
+      if (devices.length === 1) ui.device = devices[0].serial
+    } catch (e) {
+      notify(e.message || String(e), true)
+    } finally {
+      state.checking = false
+    }
   }
   async function refreshShot() {
     if (state.busy) return
@@ -262,6 +311,11 @@ export function useSeries({
     }
     if (state.changing === 'series') return
     if (!state.plan?.steps?.length) return setup()
+    const phone = ui.roundRoute === 'adb'
+    if (phone && !ui.device) {
+      state.reason = '请先检测并选择已授权的安卓设备'
+      return
+    }
     const request = ++epoch
     state.arming = true
     try {
@@ -270,6 +324,7 @@ export function useSeries({
         session: ui.session,
         // 续盘的方式只由自己的选择器指定，不继承走棋的鼠标或设备授权。
         method: ui.roundRoute || 'window',
+        serial: phone ? ui.device : '',
       })
       if (!reply || request !== epoch) {
         if (request !== epoch && reply)
@@ -293,6 +348,7 @@ export function useSeries({
     } catch (e) {
       if (request === epoch) {
         stop(e.message || String(e))
+        await check()
       }
     }
   }
@@ -342,7 +398,7 @@ export function useSeries({
     finishRound()
   }
   function manualPlay() {
-    return control.toggle()
+    return control.request()
   }
   async function poll() {
     // 单帧疑似按钮只有短期优先权。鼠标忙、缺帧或连续未命中不能永久拦住走棋。
@@ -449,6 +505,9 @@ export function useSeries({
     if (side === 'mine') return bottom
     return ['red', 'black'].includes(side) ? side : ''
   }
+  function activated() {
+    if (state.diagnostic) check()
+  }
   watch(
     () => ui.phase,
     (phase) => {
@@ -458,15 +517,22 @@ export function useSeries({
       }
     },
   )
+  watch(
+    () => ui.session,
+    () => {
+      state.phoneChoices = []
+    },
+  )
   watch(() => [ui.session, ui.currentProfile, variant.value, ui.label], load, {
     flush: 'sync',
   })
   // 偏好按应用和棋种分开保存；每次选择窗口仍重新授权，绝不持久化设备、按键或点击凭据。
   const methodSlot = () => ['input', ui.label, variant.value].join(':')
-  const methods = ['window', 'direct', 'mouse']
+  const methods = ['window', 'direct', 'mouse', 'ax', 'adb']
   watch(
     () => [ui.session, ui.label, variant.value],
     () => {
+      state.chooseDevice = false
       if (
         ui.mode !== 'live' ||
         !ui.label ||
@@ -495,8 +561,13 @@ export function useSeries({
     if (round ? state.arming : control.arming?.value) return
     state.changing = channel
     try {
+      if (active && method === 'adb' && !ui.device) {
+        state.chooseDevice = true
+        await phoneList()
+        if (!ui.device) return
+      }
       if (session !== ui.session) return
-      const serial = ''
+      const serial = method === 'adb' ? ui.device : ''
       if (active) {
         const old = key
         const result = round
@@ -514,6 +585,7 @@ export function useSeries({
         }
       }
       ui[field] = method
+      state.chooseDevice = false
       saveValue(methodSlot(), { move: ui.route, series: ui.roundRoute })
       if (!round) control.wake?.('route')
       else if (!state.armed) state.reason = ''
@@ -533,17 +605,22 @@ export function useSeries({
   )
   onMounted(() => {
     window.onSeriesOff = (reason) => stop(reason, false)
+    window.addEventListener('focus', activated)
     timer = setInterval(poll, 550)
   })
   onUnmounted(() => {
     clearInterval(timer)
     stop()
     delete window.onSeriesOff
+    window.removeEventListener('focus', activated)
   })
   return {
     state,
     manualPlay,
     chooseInput,
+    deviceBusy,
+    phoneList,
+    check,
     refreshShot,
     setup,
     mark,

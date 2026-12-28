@@ -1,420 +1,450 @@
 <script setup>
-import { depthLimitMs } from './analysisPolicy.js'
-import EngineChoice from './EngineChoice.vue'
-import { selectedModel } from './models.js'
-import { inject, computed } from 'vue'
+import { computed, inject } from 'vue'
+
 import {
   team,
   names,
   notation,
-  roleAt,
-  hidden,
   legal,
   parseMove,
+  hidden,
   pvText,
+  roleAt,
 } from './position.js'
+import EngineChoice from './EngineChoice.vue'
+import CloudBook from './CloudBook.vue'
+import AnalysisCompare from './AnalysisCompare.vue'
 import Material from './Material.vue'
+import RunControls from './RunControls.vue'
+const api = inject('studio'),
+  d = inject('desk')
 const {
   s,
+  e,
   prefs,
+  link,
+  variant,
   scoreText,
   scoreTone,
-  variant,
-  link,
-  e,
-  engine,
   evalOf: score,
-  opponentTurn,
-  skippedOpponent,
-  current,
   pos,
   result,
-  check,
   openDialog,
+  model,
+  current,
   move,
-  toggleSearch,
-  refresh,
-  showVariation,
-  startAi,
-  analysePiece,
-  clearAnalysisCache,
-} = inject('studio')
-const ui = link.ui
+} = api
+const u = link.ui,
+  c = link.control
+const own = computed(() => c.armed.value && pos.value.turn === c.side.value)
+const active = computed(() =>
+  ['thinking', 'stopping', 'booting', 'recovering'].includes(e.phase),
+)
+const forecast = computed(
+  () => ['forecast', 'scout'].includes(e.role) && s.ponder.active,
+)
+const layers = computed(() =>
+  e.fen === current.value.fen && !forecast.value
+    ? e.pv.length
+      ? e.pv
+      : e.live
+    : [],
+)
 const lines = computed(() =>
-  e.fen === current.value.fen
-    ? e.pv
-    : score.value?.move
-      ? [
-          {
-            ...score.value,
-            pv: score.value.pv?.length ? score.value.pv : [score.value.move],
-          },
-        ]
+  layers.value.length
+    ? layers.value
+    : score.value?.move && score.value.pv?.length
+      ? [score.value]
       : [],
 )
-const active = computed(() => e.phase === 'thinking' || e.phase === 'stopping')
-const metrics = computed(() => score.value || (active.value ? e.progress : {}))
-const moveOf = computed(() =>
-  e.fen === current.value.fen ? e.best || e.pv[0]?.pv[0] : score.value?.move,
-)
-const best = computed(() =>
-  moveOf.value && legal(pos.value, ...parseMove(moveOf.value))
-    ? notation(pos.value, moveOf.value)
-    : '',
-)
+const best = computed(() => {
+  const m =
+    e.fen === current.value.fen && e.role !== 'forecast'
+      ? e.best || score.value?.move
+      : score.value?.move
+  return m && legal(pos.value, ...parseMove(m)) ? m : ''
+})
 const blocked = computed(
   () =>
     s.review ||
-    s.autoReplay ||
+    s.pending ||
     s.preview ||
-    s.ai !== 'off' ||
-    (ui.mode &&
-      (!ui.known ||
-        ui.paused ||
-        ui.phase !== 'locked' ||
-        ui.manual ||
+    s.autoReplay ||
+    result.value ||
+    (u.mode &&
+      (!u.known ||
+        u.paused ||
+        u.phase !== 'locked' ||
+        u.manual ||
         link.series.state.triggered ||
-        link.series.state.checkingButton)) ||
-    result.value,
+        link.series.state.checkingButton)),
 )
-const limit = computed(() => {
-  if (prefs.mode === 'time') return prefs.ms / 1000 + ' 秒'
-  if (prefs.mode !== 'depth') return '持续分析'
-  const autoMove =
-    link.control.armed.value &&
-    pos.value.turn === link.control.side.value &&
-    !ui.estimated
-  const ms = depthLimitMs(prefs, autoMove)
-  return prefs.depth + ' 层' + (ms ? ' / ' + ms / 1000 + ' 秒' : '')
-})
-const heading = computed(
+const status = computed(
   () =>
     result.value ||
-    (ui.mode && !ui.known
-      ? '先确认行棋方'
-      : best.value ||
-        (e.phase === 'booting'
-          ? '引擎加载中'
-          : active.value
-            ? '正在计算…'
-            : skippedOpponent.value
-              ? '等待我方走棋'
-              : check.value
-                ? '应将'
-                : '等待分析')),
+    (u.mode && !u.known
+      ? '等待确认轮次'
+      : forecast.value
+        ? e.role === 'scout'
+          ? '寻找应手'
+          : '预计 ' + s.ponder.label
+        : best.value
+          ? notation(pos.value, best.value)
+          : e.phase === 'booting'
+            ? '引擎加载中'
+            : active.value
+              ? '正在计算'
+              : api.skippedOpponent.value
+                ? '等待我方行棋'
+                : api.check.value
+                  ? '需要应将'
+                  : '等待分析'),
 )
-function darkSummary(m) {
-  const [a, b] = parseMove(m),
-    piece = names[roleAt(pos.value.cells, a)],
-    victim = pos.value.cells[b]
-  return (
-    '按' +
-    piece +
-    '走法 · ' +
-    (victim === '.'
-      ? '落子翻开'
-      : hidden(victim)
-        ? '吃暗子后翻开'
-        : '吃' + names[victim] + '后翻开')
-  )
+function metric(v) {
+  if (!v) return '—'
+  if (v >= 1e6) return (v / 1e6).toFixed(2) + ' M'
+  if (v >= 1e3) return (v / 1e3).toFixed(1) + ' k'
+  return String(v)
 }
-function setRange(n) {
+function label(m) {
+  return prefs.viewNotation === 'iccs' ? m : notation(pos.value, m)
+}
+function describe(row) {
+  const [from, to] = parseMove(row.pv[0])
+  if (hidden(pos.value.cells[from]))
+    return (
+      '按' +
+      names[roleAt(pos.value.cells, from)] +
+      '走法 · ' +
+      (hidden(pos.value.cells[to]) ? '吃暗子并翻开' : '落子后翻开')
+    )
+  return prefs.viewNotation === 'iccs'
+    ? row.pv.slice(1, 7).join(' ')
+    : pvText(pos.value, row.pv, 7).split('  ').slice(1).join('　') || '本手结束'
+}
+function choose(n) {
   prefs.pv = n
-  if (!blocked.value && e.phase !== 'off') refresh(true)
+  if (!blocked.value && !c.armed.value && e.phase !== 'off' && s.ai === 'off')
+    api.refresh(true)
+  else if (c.armed.value) api.notify('候选路数从下一次搜索生效')
 }
-function changeOpponent() {
-  // 我方回合无需打断当前分析；对手回合立即按新开关开始或停止。
-  if (opponentTurn.value) refresh()
-}
-function number(n) {
-  return !n
-    ? '—'
-    : n >= 1e6
-      ? (n / 1e6).toFixed(1) + ' M'
-      : n > 999
-        ? Math.round(n / 1000) + ' k'
-        : String(n)
+function inspect(row) {
+  if (hidden(pos.value.cells[parseMove(row.pv[0])[0]])) {
+    if (!u.mode) move(row.pv[0])
+    else api.notify('待实盘揭示身份，只保留首着建议')
+    return
+  }
+  api.showVariation(row.pv)
 }
 </script>
 <template>
-  <div class="pane">
+  <div class="pane desktop-analysis">
     <EngineChoice />
-    <section class="summary">
-      <div class="row">
-        <span class="overline">{{
-          ui.mode && !ui.known
-            ? '连线局面'
-            : team(pos.turn) + ' · ' + (s.analysisMode || '推荐着法')
+    <section class="decision-card" :class="{ predict: forecast }">
+      <div class="row spread decision-type">
+        <span>{{
+          forecast
+            ? '后台预测'
+            : u.mode && !u.known
+              ? '连线局面'
+              : team(pos.turn) +
+                ' · ' +
+                (e.phase === 'thinking'
+                  ? s.analysisMode || '分析中'
+                  : best
+                    ? '推荐着法'
+                    : '当前局面')
         }}</span>
-        <span class="spacer"></span>
-        <span
-          v-if="score"
-          class="eval"
+        <b v-if="forecast">{{
+          e.stage === 'prepared' ? '已备好回复' : d.time
+        }}</b>
+        <b
+          v-else-if="score"
           :class="scoreTone(score)"
-          title="我方得分，正分表示我方占优"
-          >{{ scoreText(score) }}</span
+          title="我方得分，正数表示我方占优"
+          >我方 {{ scoreText(score) }}</b
         >
+        <span v-else>{{ variant === 'jieqi' ? '揭棋' : '象棋' }}</span>
       </div>
-      <div class="row best-line">
-        <strong>{{ heading }}</strong>
-        <span class="spacer"></span>
+      <div class="row spread prediction-title">
+        <strong>{{ status }}</strong>
         <button
-          v-if="best && !ui.mode && !result"
-          :disabled="!!blocked"
+          v-if="best && !u.mode && !result"
+          :disabled="!!blocked || s.ai !== 'off'"
+          @click="move(best)"
           class="play-one"
-          @click="move(moveOf)"
-          title="在本地棋盘走推荐着法"
         >
-          走此步 <i aria-hidden="true" class="mdi mdi-arrow-right"></i>
+          走此步 <i class="mdi mdi-arrow-right"></i>
         </button>
-      </div>
-      <div class="metrics">
         <span
-          >深度 <b>{{ metrics.depth || '—' }}</b></span
+          v-else-if="!active && !best && !result && !u.mode"
+          class="key-space"
+          >空格</span
+        >
+        <span v-else-if="active && !forecast && d.time">{{ d.time }}</span>
+      </div>
+      <div class="stats">
+        <span
+          >深度<b>{{ e.progress.depth || score?.depth || '—' }}</b></span
+        ><span
+          >节点<b>{{ metric(e.progress.nodes) }}</b></span
         >
         <span
-          >节点 <b>{{ number(metrics.nodes) }}</b></span
-        >
-        <span title="引擎上一次报告的搜索用时"
-          >引擎用时
-          <b>{{
-            metrics.time ? (metrics.time / 1000).toFixed(2) + ' s' : '—'
-          }}</b></span
+          >每秒节点<b>{{ metric(e.progress.nps) }}</b></span
         >
       </div>
-      <div v-if="s.analysisHit" class="library-hit" role="status">
-        <i aria-hidden="true" class="mdi mdi-database-check-outline"></i>
-        命中本地局面库，未重新调用引擎
+      <div v-if="active && e.goal" class="hand-progress">
+        <div
+          :style="{ width: Math.min(100, (e.elapsedMs / e.goal) * 100) + '%' }"
+        ></div>
       </div>
+      <p v-if="e.limit" class="smalltext muted">{{ e.limit }}</p>
+      <p v-if="forecast" class="smalltext">
+        正在为假设局面准备回复，不改变实盘评分。
+      </p>
     </section>
     <div
-      v-if="e.phase === 'error' || (e.detail && e.phase !== 'ready')"
       class="note error"
+      v-if="e.phase === 'error' || e.phase === 'recovering'"
     >
       <span>{{ e.detail }}</span
-      ><button
-        class="textlink"
-        @click="
-          ($event) => {
-            engine.wake(variant, true)
-            refresh(true)
-          }
-        "
-      >
-        重连引擎
-      </button>
+      ><button class="textlink" @click="api.refresh(true)">重试</button>
     </div>
-    <div class="actions" v-if="s.ai === 'off'">
+    <div class="actions" v-if="s.ai !== 'off'">
       <button
         class="standard solid"
-        :disabled="!!blocked"
-        @click="toggleSearch"
+        :disabled="e.role !== 'ai' || e.phase !== 'thinking'"
+        @click="api.forceNow"
       >
-        <i
-          aria-hidden="true"
-          class="mdi"
-          :class="active ? 'mdi-stop-circle-outline' : 'mdi-chart-line'"
-        ></i
-        >{{ active ? '停止分析' : s.analysisHit ? '重新分析' : '开始分析' }}
-      </button>
-      <button
-        v-if="!ui.mode"
-        :disabled="!!blocked"
-        class="standard"
-        @click="openDialog('ai')"
-      >
-        <i aria-hidden="true" class="mdi mdi-robot-outline"></i>人机对弈
-      </button>
-      <button v-else class="standard" @click="s.tab = 'link'">
-        <i aria-hidden="true" class="mdi mdi-monitor"></i>连线控制
-      </button>
-    </div>
-    <div class="actions" v-else>
-      <button class="standard" @click="engine.finishNow()" :disabled="!active">
         立即出招
       </button>
-      <button class="standard danger" @click="startAi('off')">
-        退出{{ s.ai === 'both' ? '机机' : '人机' }}对弈
+      <button class="standard" @click="api.startAi('off')">接管对局</button>
+    </div>
+    <div class="actions" v-else-if="own">
+      <button
+        class="standard solid"
+        :disabled="
+          e.role !== 'move' || e.phase !== 'thinking' || !!c.receipt.value
+        "
+        @click="api.forceNow"
+      >
+        <i class="mdi mdi-lightning-bolt-outline"></i>立即出招
+      </button>
+      <button class="standard" @click="c.toggle">关闭自动走棋</button>
+    </div>
+    <div class="actions" v-else>
+      <button
+        class="standard solid"
+        :disabled="!!blocked || e.phase === 'stopping' || !!c.receipt.value"
+        @click="api.toggleSearch"
+      >
+        <i
+          class="mdi"
+          :class="
+            active && !forecast
+              ? 'mdi-stop-circle-outline'
+              : 'mdi-chart-timeline-variant'
+          "
+        ></i>
+        {{
+          forecast
+            ? '改看实盘'
+            : active
+              ? '停止分析'
+              : s.analysisHit
+                ? '重新分析'
+                : '开始分析'
+        }}
+      </button>
+      <button
+        v-if="!u.mode"
+        class="standard"
+        :disabled="!!blocked"
+        @click="openDialog('ai')"
+      >
+        <i class="mdi mdi-robot-outline"></i>人机对弈
+      </button>
+      <button v-else class="standard" @click="d.activate('follow')">
+        连线控制
       </button>
     </div>
-    <div class="row compact search-controls">
-      <label class="switch"
+    <div class="row auto-analysis" v-if="s.ai === 'off'">
+      <label class="switch" v-if="!c.armed.value"
         ><input
           type="checkbox"
           v-model="prefs.auto"
-          @change="refresh()"
+          @change="api.refresh()"
         /><span></span>自动分析</label
       >
-      <label
-        v-if="s.ai === 'off'"
-        class="switch"
-        title="是否分析对手走法。关闭后只在己方回合自动分析，手动“开始分析”不受限制。"
-      >
-        <input
+      <label class="switch" v-if="!c.armed.value"
+        ><input
           type="checkbox"
-          v-model="prefs.analyzeOpponent"
-          aria-label="分析对手走法"
-          @change="changeOpponent"
-        /><span></span>分析对手</label
+          :checked="!prefs.myOnly"
+          @change="
+            ($event) => {
+              prefs.myOnly = !$event.target.checked
+              api.opponentTurn.value && api.refresh()
+            }
+          "
+        /><span></span>双方都算</label
       >
-      <button class="quiet" @click="openDialog('settings')">
-        {{ limit }} ·
-        {{ e.threads || (e.model === 'eleeye' ? 1 : prefs.threads) }} 线程<i
-          aria-hidden="true"
-          class="mdi mdi-tune-variant"
-        ></i>
+      <button
+        v-if="!c.armed.value"
+        class="quiet"
+        @click="openDialog('settings')"
+      >
+        {{ s.analysisHit ? '本地局面库' : '持续' }} ·
+        {{ e.threads || (e.model === 'eleeye' ? 1 : prefs.threads) }} 线程
+        <i class="mdi mdi-tune-variant"></i>
       </button>
     </div>
-    <button
-      v-if="!ui.mode && s.selected >= 0"
-      class="small pale"
-      :disabled="!!blocked"
-      @click="analysePiece"
+    <section
+      v-if="s.ai === 'off' && !c.armed.value && !s.training && !s.review"
+      class="group"
     >
-      只分析选中棋子的走法
-    </button>
-    <section class="group">
+      <div class="row spread">
+        <label class="switch"
+          ><input
+            v-model="prefs.analysisLibrary"
+            type="checkbox"
+            aria-label="本地局面库"
+          /><span></span>本地局面库</label
+        >
+        <span class="smalltext muted">{{ s.analysisCount }} 个局面</span>
+        <button
+          v-if="s.analysisCount"
+          class="textlink"
+          @click="api.clearAnalysisCache"
+        >
+          清空
+        </button>
+      </div>
+      <p v-if="s.analysisHit" class="smalltext good" role="status">
+        命中本地局面库，可点「重新分析」从头计算。
+      </p>
+      <div v-else-if="prefs.analysisLibrary" class="row spread">
+        <span class="smalltext muted">只保存已收束的完整分析</span>
+        <button
+          v-if="
+            e.phase === 'thinking' && e.role === 'read' && !s.analysisFilter
+          "
+          class="textlink"
+          @click="api.forceNow"
+        >
+          收招并保存
+        </button>
+      </div>
+    </section>
+    <Material v-if="variant === 'jieqi'" />
+    <RunControls v-if="u.mode === 'live'" />
+    <section class="group" v-if="!forecast">
       <div class="group-heading">
-        <h3>候选着法</h3>
+        <h3>{{ active ? '实时变化' : '候选着法' }}</h3>
         <div class="seg tiny">
           <button
-            v-for="n in selectedModel(variant, prefs).multi
-              ? [1, 3, ![1, 3, 5].includes(prefs.pv) ? prefs.pv : 5]
+            v-for="n in model.multi
+              ? [1, 2, 3, prefs.pv > 3 && prefs.pv !== 5 ? prefs.pv : 5]
               : [1]"
-            :class="{ on: prefs.pv === n }"
             :key="n"
-            @click="setRange(n)"
+            :class="{ on: (model.multi ? prefs.pv : 1) === n }"
+            @click="choose(n)"
           >
             {{ n }} 路
           </button>
         </div>
       </div>
-      <div v-if="lines.length && !s.review" class="variations">
-        <div
-          v-for="(entry, i) in lines"
-          :key="i"
-          class="variation"
-          :class="{ first: !i }"
+      <div v-if="lines.length && !s.review" class="line-table">
+        <button
+          class="line-choice"
+          :title="row.pv.join(' ')"
+          :disabled="!!blocked || s.ai !== 'off'"
+          v-for="(row, index) in lines"
+          :key="index"
+          @click="inspect(row)"
         >
-          <span class="number">{{ entry.rank || i + 1 }}</span>
-          <div class="grow">
-            <div class="row">
-              <b>{{ notation(pos, entry.pv[0]) }}</b>
-              <span class="mono muted smalltext">{{ entry.pv[0] }}</span>
-              <span class="spacer"></span
-              ><b
-                class="smalltext"
-                :class="scoreTone(entry)"
-                title="我方得分"
-                >{{ scoreText(entry) }}</b
-              >
-            </div>
-            <div class="pv ellipsis" :title="entry.pv.join(' ')">
-              {{
-                hidden(pos.cells[parseMove(entry.pv[0])[0]])
-                  ? darkSummary(entry.pv[0])
-                  : pvText(pos, entry.pv, 6).split('  ').slice(1).join('　') ||
-                    '—'
-              }}
-            </div>
-          </div>
-          <button
-            v-if="!ui.mode"
-            class="icon mini"
-            :title="
-              hidden(pos.cells[parseMove(entry.pv[0])[0]])
-                ? '走这步棋'
-                : '试走变化'
-            "
-            :disabled="!!blocked"
-            @click="
-              hidden(pos.cells[parseMove(entry.pv[0])[0]])
-                ? move(entry.pv[0])
-                : showVariation(entry.pv)
-            "
+          <span class="line-number">{{ index + 1 }}</span>
+          <span class="choice-body"
+            ><strong>{{ label(row.pv[0]) }}</strong>
+            <code>{{
+              prefs.viewNotation === 'iccs'
+                ? notation(pos, row.pv[0])
+                : row.pv[0]
+            }}</code>
+            <small class="ellipsis">{{ describe(row) }}</small></span
           >
-            <i aria-hidden="true" class="mdi mdi-chevron-right"></i>
-          </button>
-        </div>
+          <b :class="scoreTone(row)">{{ scoreText(row) }}</b>
+          <i class="mdi mdi-chevron-right"></i>
+        </button>
       </div>
       <div v-else class="empty-mini">
         {{
           result ||
-          (ui.mode && !ui.known
-            ? '请在连线页选择行棋方'
-            : s.review
-              ? '正在逐步复盘'
-              : active
-                ? '正在计算，完成后显示候选…'
-                : skippedOpponent
-                  ? '已关闭对手走法分析，等待我方行棋'
-                  : '开始分析后显示候选及后续变化')
+          (!u.known && u.mode
+            ? '确认行棋方后开始分析'
+            : active
+              ? '等待完整主线'
+              : api.skippedOpponent.value
+                ? '等待我方行棋'
+                : '开始分析或移动棋子后显示变化')
         }}
       </div>
+      <div
+        v-if="!u.mode && !s.review && s.ai === 'off'"
+        class="row tools-inline"
+      >
+        <button class="quiet" v-if="best" @click="api.excludeTop">
+          <i class="mdi mdi-shuffle-variant"></i>换一招
+        </button>
+        <button class="quiet" v-if="s.selected >= 0" @click="api.analysePiece">
+          只算所选子
+        </button>
+        <button
+          class="quiet"
+          v-if="s.analysisFilter"
+          @click="api.refresh(true)"
+        >
+          恢复全部
+        </button>
+        <span class="spacer"></span>
+        <button v-if="best" class="quiet" @click="api.saveExercise">
+          存为练习
+        </button>
+      </div>
     </section>
-    <Material />
-    <section class="group analysis-tools">
-      <h3>分析工具</h3>
+    <CloudBook
+      v-if="prefs.cloudAuto || api.sources.cloud.rows.length"
+      class="group"
+      compact
+    />
+    <Material v-if="variant !== 'jieqi'" />
+    <AnalysisCompare />
+    <section class="group layer-options">
+      <div class="row spread">
+        <h3>棋盘提示</h3>
+        <button class="quiet" @click="openDialog('settings', 'display')">
+          外观<i class="mdi mdi-chevron-right"></i>
+        </button>
+      </div>
       <div class="row spread">
         <label class="switch"
           ><input type="checkbox" v-model="prefs.arrows" /><span></span
-          >推荐箭头</label
+          >推荐</label
         >
         <label class="switch"
           ><input type="checkbox" v-model="prefs.replyArrow" /><span></span
-          >预测应手</label
+          >应手</label
         >
-      </div>
-      <div class="row compact spread library-row">
-        <label
-          class="switch"
-          title="开启后，分析完成的推荐会保存到本机；再次遇到相同局面、引擎和搜索限制时直接复用，不调用引擎。"
+        <label class="switch"
+          ><input type="checkbox" v-model="prefs.lastHint" /><span></span
+          >上一步</label
         >
-          <input
-            type="checkbox"
-            v-model="prefs.analysisLibrary"
-            aria-label="本地局面库"
-          /><span></span>本地局面库</label
-        >
-        <span class="muted smalltext">{{
-          s.analysisCount ? '已保存 ' + s.analysisCount + ' 个局面' : '尚无缓存'
-        }}</span>
-        <button
-          v-if="s.analysisCount"
-          class="textlink"
-          title="清空全部本地保存的分析结果"
-          @click="clearAnalysisCache"
-        >
-          清空
-        </button>
-      </div>
-      <div class="row compact spread">
-        <button class="textlink" @click="openDialog('book')">开局库</button>
-        <button class="textlink" @click="openDialog('log')">引擎输出</button>
       </div>
     </section>
+    <div class="row spread group">
+      <button class="textlink" @click="openDialog('log')">引擎记录</button>
+      <button class="textlink" @click="openDialog('settings', 'time')">
+        自动走棋 · {{ d.budget }}
+      </button>
+    </div>
   </div>
 </template>
-<style scoped>
-.studio .search-controls {
-  justify-content: space-between;
-  gap: 4px;
-  flex-wrap: wrap;
-  row-gap: 8px;
-}
-.library-hit {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 9px;
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 600;
-}
-.library-hit .mdi {
-  font-size: 15px;
-}
-.library-row {
-  margin-top: 8px;
-}
-</style>

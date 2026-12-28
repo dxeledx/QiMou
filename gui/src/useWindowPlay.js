@@ -13,6 +13,7 @@ export function useWindowPlay({
   record = () => {},
   trace = () => {},
   identity = null,
+  safeMove = () => true,
   sourceSession = null,
   revalidate = null,
   game,
@@ -29,6 +30,7 @@ export function useWindowPlay({
   stable,
   gap = () => 210,
   route = () => 'window',
+  device = () => '',
   // 工作台支持跨局保留开关。两个平台均可使用独立的单手回执协议。
   resilient = false,
   boundedRecovery = resilient,
@@ -125,21 +127,38 @@ export function useWindowPlay({
   )
   // 引擎初次加载可能比棋盘识别慢，允许先开启，但必须等引擎就绪并重新绑定后才能发送。
   const canArm = computed(() => (resilient ? boardReady.value : allowed.value))
+  // 预开只表达意图，不持有目标或落子凭据。只在当前进程中等待下一次有效的实时棋盘。
+  const queued = ref(false)
+  const enabled = computed(() => queued.value || armed.value || arming.value)
+  const waiting = computed(() => {
+    if (mode.value !== 'live') return '已预开 · 等待连接窗口'
+    if (paused.value) return '已预开 · 等待恢复跟随'
+    if (route() === 'adb' && !device()) return '已预开 · 请选择安卓设备'
+    return '已预开 · 等待棋盘和轮次'
+  })
   const hint = computed(() => {
+    if (queued.value) return waiting.value
     if (message.value) return message.value
     if (mode.value !== 'live') return '选择游戏或投屏窗口后开启'
     if (!armed.value && !canArm.value) return '请先确认棋盘和当前行棋方'
-    if (!armed.value) return '操作所选窗口下方一方，不移动鼠标'
+    if (!armed.value)
+      return route() === 'adb'
+        ? '先在下方选择安卓设备，再开启触控'
+        : route() === 'window'
+          ? '定向操作所选窗口下方一方，不移动鼠标'
+          : '自动操作原窗口下方一方，请确保游戏窗口可见'
     if (receipt.value) return '已发送着法，等待投屏确认'
     return turn.value === side.value ? '正在等待引擎推荐着法' : '等待对方走棋'
   })
   // 界面仅呈现当前任务和需要用户处理的异常，取帧过程留在连线详情。
   const shortHint = computed(() => {
+    if (queued.value) return waiting.value
     if (needsPermission.value) return '请检查控制权限'
     if (arming.value) return '正在开启'
     if (!armed.value) {
       if (message.value && message.value !== '自动走棋已关闭')
         return message.value
+      if (route() === 'adb' && !device()) return '请选择安卓设备'
       return canArm.value ? '已就绪' : '等待棋盘和轮次'
     }
     if (waitingForChange.value && receipt.value)
@@ -262,7 +281,7 @@ export function useWindowPlay({
     if (
       proofBlock === 'window' &&
       cause !== 'window' &&
-      !(cause === 'ready' && route() !== 'mouse')
+      !(cause === 'ready' && !['mouse', 'ax'].includes(route()))
     )
       return
     if (proofBlock === 'engine') {
@@ -401,6 +420,7 @@ export function useWindowPlay({
           paused.value ||
           preview.value ||
           !engine.isEngineLoaded.value ||
+          !safeMove(expected) ||
           !game.getAllLegalMovesForCurrentPosition().includes(expected)
         )
           return
@@ -496,7 +516,13 @@ export function useWindowPlay({
     }
     confirmTimer = setTimeout(poll, resilient ? 1100 : 4500)
   }
+  function leaveQueue() {
+    if (!queued.value) return
+    queued.value = false
+    native('pendingPlay', { enabled: false }).catch(() => {})
+  }
   function off(reason = '') {
+    leaveQueue()
     const was = armed.value || arming.value
     clearTimeout(waitTimer)
     if (was) stage('关闭')
@@ -734,11 +760,41 @@ export function useWindowPlay({
       if (key === token) changingInput.value = false
     }
   }
+  const readyToBind = computed(
+    () => canArm.value && !!sameFrame() && (route() !== 'adb' || !!device()),
+  )
+  function request() {
+    if (enabled.value) return off('自动走棋已关闭')
+    if (readyToBind.value) return toggle()
+    message.value = ''
+    needsPermission.value = false
+    queued.value = true
+    const at = ++generation
+    native('pendingPlay', { enabled: true }).catch((err) => {
+      if (queued.value && at === generation)
+        off(err.message || '暂时无法注册急停键')
+    })
+  }
+  // 先让当前批次中的换边、应用方案和撤销操作完成，避免把上一局的意图提交给旧窗口。
+  watch(
+    [readyToBind, queued],
+    () => {
+      if (!queued.value || !readyToBind.value || armed.value || arming.value)
+        return
+      queued.value = false
+      toggle()
+    },
+    { flush: 'post' },
+  )
   async function toggle(single = null) {
     // 只有已显示给用户确认的正式着法能进入单步模式。模板监听器传入的 DOM 事件不算提交请求。
     if (!single?.task) single = null
     if (armed.value || arming.value) {
       off('自动走棋已关闭')
+      return
+    }
+    if (route() === 'adb' && !device()) {
+      message.value = '请先检测并选择已授权的安卓设备'
       return
     }
     if (!canArm.value || !sameFrame()) {
@@ -759,6 +815,7 @@ export function useWindowPlay({
           : {}),
         side: side.value,
         method: route(),
+        serial: route() === 'adb' ? device() : '',
       })
       if (generation !== attempt) return
       if ((!allowed.value || !sameFrame()) && !resilient) {
@@ -923,6 +980,7 @@ export function useWindowPlay({
     }
     const from = (9 - Number(move[1])) * 9 + move.charCodeAt(0) - 97
     if (
+      !safeMove(move) ||
       original.cells[from] === '.' ||
       sideName(original.cells[from]) !== side.value ||
       !game.getAllLegalMovesForCurrentPosition().includes(move)
@@ -1148,6 +1206,9 @@ export function useWindowPlay({
   return {
     side,
     armed,
+    enabled,
+    queued,
+    request,
     once,
     status,
     receipt,

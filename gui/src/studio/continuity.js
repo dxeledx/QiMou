@@ -368,7 +368,7 @@ export class Follower {
     }
     const candidate = this.best || v
     const trusted = !soft && !!this.best
-    // Mac 实时跟随至少要有两个独立采集序号，单帧经过再长时间也不代表第二次确认。
+    // Windows 实时跟随至少要有两个独立采集序号，单帧经过再长时间也不代表第二次确认。
     const stable =
       this.votes >= 2 || (!requireNew && now - this.from >= 170 && !!this.best)
     if (!photo && !stable) return this.hold('正在核对下一帧', now)

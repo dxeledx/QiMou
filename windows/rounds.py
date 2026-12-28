@@ -11,18 +11,20 @@ class Rounds:
 
     def reset(self):
         self.reference = self.shot = self.key = self.target = self.pending = None
+        self.phone = None
         self.steps = []
         self.used = set()
         self.count = self.after = self.clicked_at = 0
         self.last = None
         self.awaiting = False
 
-    def arm(self, target, data, route):
+    def arm(self, target, data, route, phone=None):
         steps = data["steps"]
         if not isinstance(steps, list) or not 1 <= len(steps) <= 6:
             raise ValueError("请先设置 1 至 6 个续盘目标")
         templates = [evidence.decode_button(s) for s in steps]
         self.reset()
+        self.phone = phone
         self.steps, self.target, self.route = templates, target, route
         self.limit = max(0, min(50, int(data["limit"])))
         self.delay = max(.35, min(3., float(data["delay"])/1000))
@@ -108,7 +110,21 @@ class Rounds:
                 if old and near(old, hit, .025):
                     return dict(state="waiting")
             point = tuple(round(a*b) for a, b in zip(hit, recent.size))
-            click(target, route, point, recent.size, lambda: self.verify(target, data))
+            if route == "adb":
+                # 同一按钮必须同时出现在投屏和对应手机。触控结果不明时不自动重发。
+                device = self.phone
+                original = device.image()
+                found = evidence.locate(original, button)
+                if not found or not near(found, hit, .06) or time.monotonic()-now > 2.4:
+                    return dict(state="suspended")
+                point = tuple(round(x*d) for x,d in zip(found,original.size))
+                try:
+                    device.tap(point, original.size, lambda: self.verify(target,data))
+                except ValueError:
+                    self.awaiting = True
+                    raise
+            else:
+                click(target, route, point, recent.size, lambda: self.verify(target, data))
             self.verify(target, data)
             if moves.key:
                 moves.hold()

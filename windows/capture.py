@@ -110,7 +110,7 @@ _child.argtypes = [wintypes.HWND, wintypes.POINT, wintypes.UINT]
 
 
 def method(value):
-    if value not in ("window", "direct", "mouse"):
+    if value not in ("window", "direct", "mouse", "ax", "adb"):
         raise ValueError("不支持的点击方式")
     return value
 
@@ -120,7 +120,7 @@ def locate(target, route, point, extent):
         raise ValueError("窗口大小已变化")
     hwnd = child = target[0]
     screen = gui.ClientToScreen(hwnd, point)
-    if route == "mouse":
+    if route in ("mouse", "ax"):
         if gui.GetForegroundWindow() != hwnd:
             raise ValueError("等待原窗口回到前台")
         child = gui.WindowFromPoint(screen)
@@ -140,6 +140,8 @@ def locate(target, route, point, extent):
             raise ValueError("窗口层级异常")
     elif route != "direct":
         raise ValueError("点击方式已失效")
+    if route == "ax" and (child == hwnd or gui.GetClassName(child).lower() != "button" or not gui.IsWindowEnabled(child)):
+        raise ValueError("需要独立的系统按钮，请改用后台点击")
     if child != hwnd and identity(child)[0][1] != target[1][0][1]:
         raise ValueError("目标不属于原进程")
     x, y = gui.ScreenToClient(child, screen)
@@ -154,6 +156,9 @@ def click(target, route, point, extent, verify, original=None):
     if original and original != (child, pos):
         raise ValueError("目标位置发生变化")
     verify()
+    if route == "ax":
+        gui.PostMessage(child, win32con.BM_CLICK, 0, 0)
+        return
     gui.PostMessage(child, win32con.WM_MOUSEMOVE, 0, pos)
     verify()
     gui.PostMessage(child, win32con.WM_LBUTTONDOWN, 1, pos)
@@ -184,6 +189,7 @@ class Moves:
         self.held = self.blocked = False
         self.blocked_points = None
         self.route = "window"
+        self.phone = None
 
     def reset_all(self):
         self.reset()
@@ -206,7 +212,7 @@ class Moves:
     def available(self, target):
         try:
             size(target)
-            return self.route != "mouse" or gui.GetForegroundWindow() == target[0]
+            return self.route not in ("mouse","ax") or gui.GetForegroundWindow() == target[0]
         except (ValueError, gui.error):
             return False
 
@@ -255,18 +261,19 @@ class Moves:
             self.best = line.split()[1]
             self.searching = False
 
-    def arm(self, target, side, route="window"):
+    def arm(self, target, side, route="window", phone=None):
         if not target or not self.ready or side not in ("red", "black"):
             raise ValueError("请检查所选窗口和 Ctrl+Alt+. 快捷键是否可用")
         size(target)
         self.reset()
         self.route = method(route)
+        self.phone = phone
         self.side = "w" if side == "red" else "b"
         self.target = target
         self.key = secrets.token_hex(16)
         return self.key
 
-    def change_input(self, target, data):
+    def change_input(self, target, data, phone=None):
         route = method(data["method"])
         if not self.input_lock.acquire(False):
             return dict(busy=True)
@@ -275,11 +282,13 @@ class Moves:
                 self.series.verify(target, data)
                 self.series.pending = None
                 self.series.route = route
+                self.series.phone = phone
             elif data.get("channel") == "move":
                 self.verify_key(target, data)
                 self.epoch += 1
                 self.proof = self.hand = None
                 self.route = route
+                self.phone = phone
                 self.blocked_points = None
                 self.blocked = False
             else:
@@ -318,19 +327,33 @@ class Moves:
     def _send_pair(self, target, data):
         self.check(target, data)
         proof, self.proof = self.proof, None
-        if not proof or proof[0] != data["ticket"] or time.monotonic()-proof[1] > .9 or proof[3] != self.epoch:
+        if not proof or proof[0] != data["ticket"] or time.monotonic()-proof[1] > (2.4 if self.phone else .9) or proof[3] != self.epoch:
             raise ValueError("复核已过期")
         frame, route = proof[2], self.route
         extent = tuple(frame["source"][2:])
         pair = points(frame, data["grid"], data["move"], data["flipped"])
+        if route == "adb":
+            device = self.phone
+            if not device:
+                raise ValueError("请先绑定安卓设备")
+            def safe():
+                self.check(target, data)
+                if self.epoch != proof[3] or time.monotonic()-proof[1] > 3.5:
+                    raise ValueError("手机画面已过期")
+            self.serial += 1
+            device.tap(pair[0], extent, safe)
+            self.posted = data["fen"]
+            time.sleep(min(550, max(160, int(data.get("gap",210))))/1000)
+            device.tap(pair[1], extent, safe)
+            return dict(phase="pair")
         try:
             controls = [locate(target, route, p, extent) for p in pair]
         except (ValueError, gui.error):
-            if route == "mouse":
+            if route in ("mouse", "ax"):
                 self.blocked_points = (pair, extent)
                 self.blocked = True
             raise
-        if controls[0][0] != controls[1][0] or pair[0] == pair[1]:
+        if (controls[0][0] != controls[1][0]) != (route == "ax") or pair[0] == pair[1]:
             raise ValueError("棋盘不在同一控件内")
 
         def valid():
@@ -367,7 +390,7 @@ class Moves:
         if not self.key or self.target != target:
             return
         if self.blocked and not self.input_lock.locked() and self.available(target):
-            if self.blocked_points and self.route == "mouse":
+            if self.blocked_points and self.route in ("mouse", "ax"):
                 pair, extent = self.blocked_points
                 if image.size == extent:
                     try:

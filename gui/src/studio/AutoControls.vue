@@ -5,31 +5,28 @@ const { link } = inject('studio')
 const { ui: u, control: c, series } = link
 const r = series.state
 const methods = [
-  [
-    'window',
-    '后台点击',
-    '只在选中窗口内部查找棋盘控件，不改变前台窗口和光标。',
-  ],
-  [
-    'direct',
-    '窗口直送',
-    '把点击直接交给选中的主窗口，适合由主窗口处理输入的画布。',
-  ],
-  ['mouse', '前台兼容', '仅在原窗口位于前台且无遮挡时投递窗口消息。'],
+  ['window', '后台点击', '在指定窗口内定位棋盘控件，不移动光标。'],
+  ['direct', '窗口直送', '直接向主窗口投递消息。'],
+  ['mouse', '前台兼容', '只在原窗口位于前台且无遮挡时投递。'],
+  ['ax', '系统控件', '只按下目标窗口内的独立按钮。画布请选择后台点击。'],
+  ['adb', '安卓触控', '只触控已授权手机上绑定的前台应用。'],
 ]
 const channels = [
   { key: 'move', title: '自动走棋', field: 'route' },
   { key: 'series', title: '自动续盘', field: 'roundRoute' },
 ]
+const phone = computed(
+  () => u.route === 'adb' || u.roundRoute === 'adb' || r.chooseDevice,
+)
 const front = computed(
   () =>
-    (c.armed.value && u.route === 'mouse') ||
-    (r.armed && u.roundRoute === 'mouse'),
+    (c.armed.value && ['mouse', 'ax'].includes(u.route)) ||
+    (r.armed && ['mouse', 'ax'].includes(u.roundRoute)),
 )
 function toggle(channel, event) {
   // 原生授权可能被拒绝。开关只显示宿主已经确认的状态。
   const move = channel.key === 'move'
-  event.currentTarget.checked = move ? c.armed.value : r.armed
+  event.currentTarget.checked = move ? c.enabled.value : r.armed
   if (move) series.manualPlay()
   else series.toggle()
 }
@@ -50,12 +47,10 @@ function description(method) {
           <input
             type="checkbox"
             :aria-label="channel.title"
-            :checked="channel.key === 'move' ? c.armed.value : r.armed"
+            :checked="channel.key === 'move' ? c.enabled.value : r.armed"
             :disabled="
               channel.key === 'move'
-                ? c.arming.value ||
-                  (!c.armed.value &&
-                    (!link.actionable.value || r.changing === channel.key))
+                ? false
                 : r.arming ||
                   (!r.armed && (u.paused || r.changing === channel.key))
             "
@@ -126,6 +121,30 @@ function description(method) {
           <i class="mdi mdi-camera-outline" aria-hidden="true"></i> 截图选点
         </button>
       </div>
+    </div>
+    <div v-if="phone" class="row phone-row">
+      <select
+        v-model="u.device"
+        aria-label="安卓设备"
+        class="grow"
+        :disabled="series.deviceBusy() || r.checking"
+      >
+        <option value="">选择安卓设备</option>
+        <option
+          v-for="device in r.phoneChoices"
+          :key="device.serial"
+          :value="device.serial"
+        >
+          {{ device.model }} · {{ device.serial.slice(-6) }}
+        </option>
+      </select>
+      <button
+        class="small"
+        :disabled="r.checking || series.deviceBusy()"
+        @click="series.phoneList"
+      >
+        {{ r.checking ? '检测中…' : '检测设备' }}
+      </button>
     </div>
     <div v-if="front" class="operation-info">
       <span>前台方式需要目标窗口可见</span>

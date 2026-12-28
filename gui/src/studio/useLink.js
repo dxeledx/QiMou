@@ -1,3 +1,4 @@
+import { checkPolicy } from './perpetual.js'
 import {
   reactive,
   shallowRef,
@@ -59,6 +60,7 @@ export function useLink({
     mode: '',
     route: 'window',
     roundRoute: 'window',
+    device: '',
     session: null,
     paused: false,
     label: '',
@@ -187,6 +189,7 @@ export function useLink({
       return !correction.changed
     },
     game,
+    safeMove: (move) => !checkPolicy(s.doc).blocked.includes(move),
     engine: engineView,
     mode: toRef(ui, 'mode'),
     turn,
@@ -215,6 +218,7 @@ export function useLink({
     checkingButton: () =>
       !!(series?.state.checkingButton || series?.state.triggered),
     route: () => ui.route,
+    device: () => ui.device,
   })
   series = useSeries({
     s,
@@ -441,7 +445,7 @@ export function useLink({
       // 换局清空棋谱与旧落子授权，但保留本次连线中用户打开的两个开关。
       if (prior && variant.value === outcome.p.variant && !outcome.softRejoin)
         control.beginRound(outcome.estimated || !outcome.known)
-      else control.off()
+      else if (!control.queued.value) control.off()
       state.value = v
       ui.estimated = !!outcome.estimated
       ui.known = outcome.known || ui.estimated
@@ -841,6 +845,7 @@ export function useLink({
       return
     }
     if (info.state === 'off' && !ui.mode) {
+      if (control.queued.value) control.off()
       ui.session = info.session
       return
     }
@@ -849,13 +854,19 @@ export function useLink({
       persist()
       archive()
     }
-    control.off()
+    if (
+      !control.queued.value ||
+      info.state === 'off' ||
+      (ui.mode === 'live' && info.state !== 'live')
+    )
+      control.off()
     quiesce()
     resetState()
     ui.profileClock = null
     ui.bindClock = false
     ui.route = 'window'
     ui.roundRoute = 'window'
+    ui.device = ''
     series.stop()
     ui.mode = info.state === 'off' ? '' : info.state
     ui.session = info.session
@@ -899,7 +910,7 @@ export function useLink({
         append(s.doc, { fen: toFen(next), label: '校正轮次', source: 'edit' })
     }
     if (control.armed.value) control.confirmTurn()
-    else control.off()
+    else if (!control.queued.value) control.off()
     ui.estimated = false
     ui.known = true
     follower.anchor(next, state.value, true)
@@ -945,13 +956,13 @@ export function useLink({
       if (['pick', 'photo', 'clip'].includes(op)) {
         if (s.editing || s.pending || s.review || s.training)
           return notify('请先完成编辑、翻子或复盘')
-        control.off()
+        if (!control.queued.value || op !== 'pick') control.off()
         series.stop()
         await syncReader()
       }
       if (op === 'pick') {
         ui.choices = await native('pick')
-        if (!ui.choices.length) notify('没有可选窗口，请先打开游戏或投屏')
+        if (!ui.choices.length) notify('没有可选窗口，请先还原目标程序')
         return
       }
       await native(op)
@@ -966,7 +977,7 @@ export function useLink({
   async function pause() {
     if (ui.mode !== 'live') return
     clearWait()
-    control.off()
+    if (!ui.paused || !control.queued.value) control.off()
     ui.paused = !ui.paused
     ui.phase = ui.paused ? 'paused' : 'searching'
     ui.message = ui.paused ? '已暂停跟随 · 自动操作已关闭' : '正在重新同步'
@@ -1023,7 +1034,7 @@ export function useLink({
   }
   function applyCrop(rect = []) {
     clearWait()
-    control.off()
+    if (!control.queued.value) control.off()
     ui.crop = ''
     s.modal = ''
     ui.paused = false
@@ -1126,7 +1137,7 @@ export function useLink({
     prefs.reader = item.reader
     prefs.hz = clampInteger(item.hz, 6, 12, prefs.hz)
     if (ui.orientation !== 'auto') s.flipped = ui.orientation === 'black'
-    control.off()
+    if (!control.queued.value) control.off()
     const session = ui.session
     await syncReader()
     if (ui.mode && ui.session === session) {
@@ -1249,14 +1260,35 @@ export function useLink({
     state,
     actionable,
     brief,
+    submitOnce: () => {
+      if (
+        !actionable.value ||
+        control.armed.value ||
+        control.arming.value ||
+        series.state.armed ||
+        e.role !== 'read' ||
+        e.phase !== 'ready' ||
+        !e.best ||
+        e.fen !== toFen(pos.value) ||
+        turn.value !== control.side.value
+      )
+        return notify('请先收束我方实盘分析，关闭其他自动操作')
+      const item = { task: e.task, move: e.best, fen: e.fen }
+      if (
+        window.confirm(
+          '仅向已选窗口提交 ' + item.move + ' 这一手？回读后将自动关闭。',
+        )
+      )
+        control.toggle(item)
+    },
     syncReader,
     switchVariant,
+    action,
     follow: (id) =>
       safe(async () => {
         ui.choices = null
         await native('follow', { id })
       }),
-    action,
     returnToSource: () =>
       safe(() => native('returnToSource', { session: ui.session })),
     stop,

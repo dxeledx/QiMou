@@ -115,7 +115,7 @@ export function useArchive({
     return safe(async () => {
       const doc = await loadNotation(file, variant.value)
       if (target !== s.modal) return
-      return loadParsed(doc)
+
       s.imported = { doc, summary: openingPreview(doc), file: file.name }
       s.text = ''
     })

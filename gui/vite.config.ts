@@ -1,10 +1,50 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import path from 'path'
+const host = process.env.TAURI_DEV_HOST
 
-// WebView2 从安装目录加载本地 ES 模块，资源始终使用相对路径。
-export default defineConfig({
+// https://vitejs.dev/config/
+export default defineConfig(async () => ({
   plugins: [vue()],
   esbuild: { pure: ['console.log', 'console.debug', 'console.info'] },
   base: './',
-  build: { target: 'es2020' },
-})
+  // WebView2 按安装目录加载本地模块。
+  build: {target:'es2020'},
+  resolve: {
+    alias: {
+      '@tauri-apps/api/core': path.resolve(__dirname, './src/native.ts'),
+      '@tauri-apps/api/event': path.resolve(__dirname, './src/native.ts'),
+      '@': path.resolve(__dirname, './src'),
+    },
+  },
+
+  // Include audio files as assets
+  assetsInclude: ['**/*.wav'],
+
+  // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
+  //
+  // 1. prevent vite from obscuring rust errors
+  clearScreen: false,
+  // 2. tauri expects a fixed port, fail if that port is not available
+  server: {
+    port: 1420,
+    strictPort: true,
+    host: host || false,
+    hmr: host
+      ? {
+          protocol: 'ws',
+          host,
+          port: 1421,
+        }
+      : undefined,
+    watch: {
+      // 3. tell vite to ignore watching `src-tauri` and autosave files
+      ignored: [
+        '**/src-tauri/**',
+        '**/Autosave.json',
+        '**/config.ini',
+        '**/jieqi_openings.jb',
+      ],
+    },
+  },
+}))

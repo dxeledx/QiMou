@@ -5,7 +5,7 @@ export const models = {
       id: 'pika-next',
       name: '皮卡鱼 · 最新主线',
       short: '皮卡鱼主线',
-      detail: '2026-12-24 · 74587598 · 11 月 14 日 NNUE · PGO 优化',
+      detail: '2026-12-24 · 74587598 · 11 月 14 日 NNUE · Windows x64',
       multi: true,
     },
     {

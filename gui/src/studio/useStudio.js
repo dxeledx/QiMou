@@ -1,3 +1,4 @@
+import { checkPolicy } from './perpetual.js'
 import { scoreFor, labelScore } from '../scoreView.js'
 import { computed, reactive, watch, onMounted, onUnmounted } from 'vue'
 import { native } from '../native'
@@ -89,6 +90,8 @@ import { logicalThreads, numericSettings } from './hardware.js'
 
 import { lessons } from './lessons.js'
 import { useLink } from './useLink.js'
+import { useLab } from './useLab.js'
+import { useSources } from './useSources.js'
 import { libraryV3, chooseOpening } from './opening.js'
 import { useArchive } from './useArchive.js'
 
@@ -127,7 +130,7 @@ export function useStudio() {
       autoCollectGames: true,
       blind: false,
     },
-    ...loadPrefs(true),
+    ...loadPrefs(false),
   })
   if (!['jieqi', 'xiangqi'].includes(prefs.variant)) prefs.variant = 'jieqi'
   Object.assign(prefs, numericSettings(prefs))
@@ -185,7 +188,12 @@ export function useStudio() {
   const current = computed(() => s.doc.nodes[s.doc.cursor])
   const line = computed(() => lineOf(s.doc))
   const activePos = computed(() => s.editing || s.preview?.p || pos.value)
-  const book = computed(() => bookRows(pos.value, s.book))
+  const policy = computed(() => checkPolicy(s.doc))
+  const book = computed(() =>
+    sources.rows.value.filter(
+      (row) => !policy.value.blocked.includes(row.move),
+    ),
+  )
   function commitBanks(next, title) {
     if (!saveValue('books-v3', next)) {
       notify('开局库容量不足，本次写入已取消', true)
@@ -271,7 +279,7 @@ export function useStudio() {
   }
   const engine = createEngine(native, prefs, {
     trace,
-    nativeClock: false,
+    nativeClock: true,
     threadLimit: () =>
       s.thermal === 'critical'
         ? 1
@@ -416,7 +424,7 @@ export function useStudio() {
   watch(
     prefs,
     () => {
-      if (!savePrefs(prefs, true) && !s.prefError) {
+      if (!savePrefs(prefs, false) && !s.prefError) {
         s.prefError = true
         notify('偏好未能写入，当前会话仍可使用', true)
       }
@@ -626,7 +634,9 @@ export function useStudio() {
       return
     if (branch && !manual) return
     if (!force && !prefs.auto && !player && !decision) return
-    const ownOnly = !prefs.analyzeOpponent
+    const ownOnly = link.control.armed.value
+      ? !prefs.analyzeOpponent
+      : prefs.myOnly
     if (!player && !decision && !manual && ownOnly && opponentTurn.value) {
       if (linked && e.phase === 'off') engine.wake(variant.value)
       return
@@ -643,8 +653,15 @@ export function useStudio() {
       !disposed
     if (player && prefs.book) {
       // 只有明确启用用库的本地电脑会等一次磁盘查询。云库、拆棋和外部托管不走此路径。
-
-      const chosen = book.value.find((b) => b.own && b.priority > 0)
+      if (!extra.bookChecked && sources.disk.value) {
+        s.analysisMode = '查询本机棋库'
+        sources.readForPlayer().then(() => {
+          if (ok() && playerAI() && shouldAuto())
+            runSearch(force, { ...extra, bookChecked: true }, manual)
+        })
+        return
+      }
+      const chosen = chooseOpening(book.value, prefs.bookPolicy)
       if (chosen) {
         aiTimer = setTimeout(() => {
           if (ok() && playerAI() && shouldAuto()) move(chosen.move, 'book')
@@ -652,25 +669,25 @@ export function useStudio() {
         return
       }
     }
-    const settings = {
-      mode: prefs.mode,
-      depth: prefs.depth,
-      ms: prefs.ms,
-      pv: player ? 1 : prefs.pv,
-      role: decision ? 'move' : player ? 'ai' : 'read',
-    }
-    if ((player || decision) && settings.mode === 'infinite')
-      settings.mode = 'time'
-    if (settings.mode === 'depth')
-      settings.finishMs = depthLimitMs(prefs, decision)
-    else if (decision) settings.finishMs = +settings.ms + 1000
-    if (player && s.playClock.active)
-      settings.ms = Math.min(
-        settings.ms,
-        Math.max(100, (s.playClock[p.turn] * 1000) / 14),
-      )
-    Object.assign(settings, extra)
+    const settings = decision
+      ? decisionPlan(p, prefs, s.roundPlan || link.ui.profileClock)
+      : player
+        ? playingPlan(
+            prefs,
+            s.playClock.active ? s.playClock[p.turn] * 1000 : Infinity,
+          )
+        : readPlan(prefs)
 
+    Object.assign(settings, extra)
+    // 以当前棋谱路径约束引擎根节点。限定搜索与防长将求交，空集不能退回无限制搜索。
+    const restriction = policy.value
+    if (restriction.only) {
+      const chosen = extra.only ? [extra.only].flat() : restriction.only
+      settings.only = chosen.filter((m) => restriction.only.includes(m))
+      if (!settings.only.length) return notify('该着会重复长将，请选择其他着法')
+      trace('避开长将', { count: restriction.blocked.length })
+    }
+    if (decision) settings.hand = sessionKey() + '|' + anchored()
     s.analysisFilter = !!extra.only
     s.analysisMode = extra.only
       ? '限定搜索'
@@ -685,7 +702,7 @@ export function useStudio() {
     // 本地局面库只参与独立的分析或本地电脑对局。托管、后台预测和有限制的搜索必须取得
     // 当前任务的真实引擎回执，否则会绕开步时限制，并使原生层无法核对落子凭据。
     const cacheable =
-      !extra.only &&
+      !settings.only &&
       !decision &&
       !link.control.armed.value &&
       !link.control.arming.value &&
@@ -785,7 +802,17 @@ export function useStudio() {
     runSearch(force)
   }
   function predictionAllowed() {
-    return false
+    return (
+      prefs.background &&
+      !s.lowPowerHold &&
+      link.control.armed.value &&
+      !link.control.held.value &&
+      !link.control.once.value &&
+      link.actionable.value &&
+      !result.value &&
+      !link.control.expectedMove() &&
+      shouldAuto()
+    )
   }
   function beforeFollow() {
     const answer =
@@ -822,6 +849,7 @@ export function useStudio() {
       s.analysisMode = '后台思考'
       link.event('后台思考 · 预计 ' + label)
       const result = engine.search(next.p, {
+        only: checkPolicy(s.doc, next.move).only,
         mode: 'infinite',
         role: 'forecast',
         pv: 1,
@@ -1009,7 +1037,12 @@ export function useStudio() {
       link.control.expectedMove()
     )
       return
-
+    if (
+      e.role === 'move' &&
+      link.control.armed.value &&
+      ['mouse', 'ax'].includes(link.ui.route)
+    )
+      link.returnToSource()
     engine.finishNow()
   }
   function backgroundChanged() {
@@ -1049,6 +1082,9 @@ export function useStudio() {
   function newDocument(doc, flipped = false, analyse = true) {
     quiesce()
     if (prefs.variant !== doc.variant) {
+      saveValue('timing:' + prefs.variant, timePlan(prefs))
+      Object.assign(prefs, timePlan(loadValue('timing:' + doc.variant, prefs)))
+
       saveValue('reader:' + prefs.variant, prefs.reader)
       prefs.reader = loadValue('reader:' + doc.variant, 'auto')
     }
@@ -1174,7 +1210,19 @@ export function useStudio() {
       return
     }
     if (s.compact) return
-
+    if (s.preview) {
+      const p = s.preview.p
+      if (i === s.selected) {
+        s.selected = -1
+        return
+      }
+      if (side(p.cells[i]) === p.turn) {
+        s.selected = i
+        return
+      }
+      if (s.selected >= 0) study.trialMove(asMove(s.selected, i))
+      return
+    }
     if (!playable()) {
       if (s.preview) s.preview = null
       else if (link.ui.mode) notify('跟随中，请先停止连线再编辑本局')
@@ -1203,6 +1251,11 @@ export function useStudio() {
       p = pos.value
     if (!legal(p, from, to)) return notify('当前局面已变化，未执行这步棋', true)
     if (s.training) return testMove(uci)
+    if (policy.value.blocked.includes(uci)) {
+      if (source !== 'manual' || s.ai !== 'off')
+        return notify('请变招，避免单方长将')
+      notify('这一步将重复将军，实战请变招')
+    }
     let reveal = revealed,
       capture = captured
     const dark = hidden(p.cells[from]),
@@ -1588,6 +1641,7 @@ export function useStudio() {
     closeDialog()
   }
   function showVariation(pv, index = 1) {
+    return study.previewMoves(pv, index)
     if (link.ui.mode || s.editing || s.review || s.training) return
     let p = pos.value,
       seq = []
@@ -1750,7 +1804,7 @@ export function useStudio() {
     const n = s.training?.old,
       backup = s.training?.backup
     s.training = null
-
+    s.tab = 'learn'
     if (backup) {
       if (backup.own) s.own = backup.own
       s.doc = backup.doc
@@ -1764,6 +1818,7 @@ export function useStudio() {
   }
   function closeDialog() {
     if (s.modal === 'series') return link.series.close(false)
+    if (s.modal === 'league') lab.pause()
     const was = s.modal
     s.modal = ''
     if (s.batch) {
@@ -1816,7 +1871,7 @@ export function useStudio() {
       s.form = {
         format: 'ICCS',
         docId: s.doc.id,
-        public: false,
+        public: true,
         meta: {
           ...metadataOf(s.doc.meta),
           engine: s.doc.meta?.engine || model.value.short,
@@ -1842,7 +1897,7 @@ export function useStudio() {
   }
   function applySettings() {
     Object.assign(s.form, numericSettings(s.form, prefs))
-    s.form.gap = Math.max(160, s.form.gap)
+
     const reader = prefs.reader !== s.form.reader || prefs.hz !== s.form.hz
     const nextModel = selectedModel(variant.value, s.form).id
     const autoChanged = prefs.auto !== s.form.auto
@@ -1856,13 +1911,18 @@ export function useStudio() {
     if (reader && (link.control.armed.value || link.series.state.armed))
       return notify('先关闭外部操作，再调整识别方式或采样率')
 
+    Object.assign(s.form, timePlan(s.form))
+    s.form.aiMs = bound(s.form.aiMs, 100, 120000, 1000)
+    s.form.reviewMs = bound(s.form.reviewMs, 100, 60000, 450)
+
     if (nextModel !== model.value.id) s.lastEngine = model.value.id
     for (const k of Object.keys(prefs))
       if (s.form[k] !== undefined) prefs[k] = s.form[k]
     closeDialog()
-
+    saveValue('timing:' + variant.value, timePlan(prefs))
     if (reader) link.syncReader()
-    if (!prefs.auto) link.control.off('自动分析已关闭')
+    if (!prefs.auto && link.control.armed.value)
+      link.control.off('自动分析已关闭')
     if (restart) {
       link.control.hold('参数已改变，正在重启引擎')
       stopSearch()
@@ -1871,7 +1931,8 @@ export function useStudio() {
         engine.wake(variant.value)
     }
     // 显示、时间模板和后台偏好只影响下一手，切页与修改字号不会重置计时。
-    if (!s.editing && !s.training) refresh()
+    if ((restart || reader || autoChanged) && !s.editing && !s.training)
+      refresh()
     else if (e.role === 'move' && e.phase === 'thinking')
       notify('当前手保持原用时，新的方案从下手生效')
   }
@@ -2049,9 +2110,34 @@ export function useStudio() {
   const perspective = computed(() => ({
     ai: s.ai,
     linkedSide: link.control.side.value,
-    flipped: s.flipped,
+    flipped: s.own === 'black',
   }))
   const mySide = computed(() => ownSideFor(perspective.value))
+  const lab = useLab({
+    s,
+    prefs,
+    e,
+    engine,
+    variant,
+    pos,
+    link,
+    model,
+    result,
+    notify,
+    safe,
+    quiesce,
+    runSearch,
+  })
+  const sources = useSources({
+    s,
+    prefs,
+    pos,
+    mySide,
+    link,
+    result,
+    notify,
+    trace,
+  })
   const myScore = (score) => scoreFor(score?.cp, mySide.value)
   const scoreText = (score) => labelScore(score?.cp, score?.mate, mySide.value)
   const scoreTone = (score) =>
@@ -2062,7 +2148,7 @@ export function useStudio() {
   const skippedOpponent = computed(
     () =>
       opponentTurn.value &&
-      !prefs.analyzeOpponent &&
+      (link.control.armed.value ? !prefs.analyzeOpponent : prefs.myOnly) &&
       prefs.auto &&
       !e.pv.length &&
       !e.best,
@@ -2109,7 +2195,8 @@ export function useStudio() {
   watch(
     () => current.value,
     (node) => {
-      return
+      if (!node?.move || prefs.announce === 'off' || s.training || s.review)
+        return
       const who = opp(pos.value.turn)
       if (
         (prefs.announce === 'mine' && who !== mySide.value) ||
@@ -2127,16 +2214,6 @@ export function useStudio() {
   )
   function hotkey(e) {
     if (
-      s.editing &&
-      e.metaKey &&
-      e.key.toLowerCase() === 'z' &&
-      !e.target.closest?.('input,textarea,select,[contenteditable]')
-    ) {
-      e.preventDefault()
-      editorAction(e.shiftKey ? 'redo' : 'undo')
-      return
-    }
-    if (
       e.ctrlKey &&
       !e.altKey &&
       !e.repeat &&
@@ -2145,20 +2222,33 @@ export function useStudio() {
       !e.target.closest?.('input,textarea,select,[contenteditable]')
     ) {
       const key = e.key.toLowerCase()
-      const actions = {
+      const normal = {
         n: menu[0],
         u: menu[1],
         s: menu[2],
         e: edit,
         f: menu[4],
         k: toggleSearch,
-        ',': menu[6],
+        b: menu[8],
         l: () => link.action('pick'),
         o: () => link.action('photo'),
         i: () => link.action('clip'),
         '.': link.stop,
+        ',': menu[6],
+        1: menu[24],
+        2: menu[25],
+        3: menu[26],
+        4: menu[27],
       }
-      const fn = e.shiftKey ? key === 'm' && compact : actions[key]
+      const shifted = {
+        m: compact,
+        c: copyFen,
+        v: menu[14],
+        r: forceNow,
+        t: menu[18],
+        d: menu[23],
+      }
+      const fn = (e.shiftKey ? shifted : normal)[key]
       if (
         fn &&
         (!s.compact || [compact, link.stop, menu[4], toggleSearch].includes(fn))
@@ -2168,6 +2258,17 @@ export function useStudio() {
         return
       }
     }
+    if (
+      s.editing &&
+      e.ctrlKey &&
+      e.key.toLowerCase() === 'z' &&
+      !e.target.closest?.('input,textarea,select,[contenteditable]')
+    ) {
+      e.preventDefault()
+      editorAction(e.shiftKey ? 'redo' : 'undo')
+      return
+    }
+
     if (e.key === 'Escape') {
       if (s.pending) s.pending = null
       else if (s.modal) closeDialog()
@@ -2180,7 +2281,7 @@ export function useStudio() {
       }
       return
     }
-    if (s.compact) return
+    if (s.compact || !prefs.keyboard) return
     if (
       e.target.closest?.('input,textarea,select,[contenteditable]') ||
       s.modal ||
@@ -2262,10 +2363,13 @@ export function useStudio() {
     () => window.onDeskLayout?.('reset'),
     () => openDialog('settings', 'display'),
     () => openDialog('help'),
-    null, // 保留旧菜单编号，避免后续快捷键错位。
+    () => openDialog('classic'),
     link.pause,
     () => link.ui.mode && link.crop(),
     () => window.onDeskLayout?.('follow'),
+    () => openDialog('book', 'cloud'),
+    lab.open,
+    lab.compare,
   ]
   function switchTurn() {
     if (
@@ -2291,11 +2395,24 @@ export function useStudio() {
     localReady = true
     refresh()
   }
+  function legacy() {
+    link.control.off()
+    persist()
+    engine.close()
+    link.stop()
+    sessionStorage.setItem('jq-classic', '1')
+    location.reload()
+  }
   function flush() {
     if (!s.training) persist()
   }
   onMounted(() => {
     window.onStudioEngine = engine.receive
+
+    window.onThermal = thermal
+    native('thermal')
+      .then(thermal)
+      .catch(() => {})
 
     window.onStudyAction = (index) => {
       if (
@@ -2304,7 +2421,14 @@ export function useStudio() {
         (s.compact && ![4, 5, 7, 17, 32].includes(index))
       )
         return
-
+      if (
+        typeof document !== 'undefined' &&
+        document.activeElement?.closest?.(
+          'input,textarea,select,[contenteditable]',
+        ) &&
+        ![2, 6, 23, 30].includes(index)
+      )
+        return
       if ((s.training || s.editing) && ![4, 10, 13, 30].includes(index)) return
       if (s.review && ![4, 10, 13, 21, 23, 30].includes(index)) return
       menu[index]?.()
@@ -2339,6 +2463,8 @@ export function useStudio() {
     ...study,
     inspectSquare,
     meterScore,
+    lab,
+    sources,
     commitBanks,
     undoBank,
     editIssues,
@@ -2423,6 +2549,7 @@ export function useStudio() {
     changeBranch,
     bookAction,
     clearAnalysisCache,
+    legacy,
     compact,
     exercise,
   }

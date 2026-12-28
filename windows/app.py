@@ -18,6 +18,8 @@ import win32con
 import win32gui
 
 import capture
+import desk_services
+import phone
 import evidence
 from profiles import Profile
 from samples import HOME, Samples
@@ -31,21 +33,39 @@ def background(fn, *args):
 
 
 class Engine:
+    """每条分析通道独立持有进程和时钟。副引擎的终值永远不会授权窗口点击。"""
     def __init__(self, emit, moves):
         self.emit = emit
         self.moves = moves
-        self.proc = None
-        self.profile = None
+        self.proc = self.profile = None
+        self.lock = threading.RLock()
+        self.timer = None
+        self.task = self.role = self.arm = self.budget = None
+        self.started = self.minimum = self.gate = self.end = 0
+        self.attempt = 0
+        self.options = {}
+        self.inflight = False
+        self.stop_sent = False
+
+    def cancel_timer(self):
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
 
     def stop(self):
-        self.moves.invalidate_search()
-        proc, self.proc = self.proc, None
+        with self.lock:
+            self.cancel_timer()
+            self.moves.invalidate_search()
+            self.task = self.role = self.arm = None
+            self.inflight = False
+            proc, self.proc = self.proc, None
         if proc and proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=3)
 
     def start(self, model, variant, session):
         self.stop()
+        self.options.clear()
         self.profile = Profile(model, variant, session)
         binary = VENDOR / self.profile.binary
         self.proc = subprocess.Popen([str(binary)], cwd=binary.parent,
@@ -53,41 +73,151 @@ class Engine:
             encoding="utf8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
         background(self.read, self.proc, self.profile)
 
+    def packet(self, **values):
+        if self.task:
+            values.update(task=self.task, attempt=self.attempt)
+        return dict(id=self.profile.session, **values)
+
     def read(self, proc, profile):
         with proc.stdout, proc.stdin:
             for line in proc.stdout:
-                if self.proc is not proc:
-                    return
-                line = profile.response(line.strip())
-                if line and not line.startswith(("option name Debug Log File ", "option name EvalFile ")):
+                with self.lock:
+                    if self.proc is not proc:
+                        return
+                    line = profile.response(line.strip())
+                    if not line or line.startswith(("option name Debug Log File ", "option name EvalFile ")):
+                        continue
+                    option = re.fullmatch(r"option name (.+?) type (spin|check) default \S+(?: min (-?\d+) max (-?\d+))?", line)
+                    if option:
+                        self.options[option[1]] = option.groups()[1:]
+                    if line.startswith("bestmove "):
+                        self.inflight = False
+                        self.cancel_timer()
                     self.moves.result(line)
-                    self.emit("onStudioEngine", dict(id=profile.session, text=line))
-        if self.proc is proc:
+                    packet = self.packet(text=line)
+                self.emit("onStudioEngine", packet)
+        with self.lock:
+            if self.proc is not proc:
+                return
+            self.cancel_timer()
             self.moves.invalidate_search()
-            self.emit("onStudioEngine", dict(id=profile.session, exited=True))
+        self.emit("onStudioEngine", dict(id=profile.session, exited=True))
 
-    def send(self, cmd, finish=False):
-        if (len(cmd) > 65536 or re.search(r"[\r\n\0]", cmd)
-                or not re.match(r"^(uci|ucinewgame|isready|quit|go|stop|position|setoption|ponderhit|banmoves)( |$)", cmd)
-                or re.match(r"setoption\s+name\s+(Debug\s+Log\s+File|EvalFile)", cmd, re.I)):
-            raise ValueError("无效引擎指令")
-        if not self.proc or self.proc.poll() is not None:
-            raise ValueError("引擎已停止")
-        if cmd == "setoption" or cmd.startswith("setoption "):
-            # 与双棋工作台的数值范围一致。Windows WebView2 未注入机器内存时，
-            # 界面允许 1 至 2048 MB 的置换表；按选项限值校验，不能按三位数截断。
+    def configure(self, cmd):
+        option = re.fullmatch(r"setoption name (.+?) value (true|false|-?\d{1,10})", cmd)
+        if option:
+            name, value = option.groups()
             limits = {"Threads": 64, "Hash": 2048, "MultiPV": 16}
-            option = re.fullmatch(r"setoption name (Threads|Hash|MultiPV) value ([0-9]{1,4})", cmd)
-            if not option or not 1 <= int(option[2]) <= limits[option[1]]:
-                raise ValueError("无效引擎设置")
-        wire = self.profile.command(cmd)
-        if not wire:
-            return
-        # 主动收束思考的 stop 仍需接收当前 bestmove，用于独立复核和落子。
-        if not (cmd == "stop" and finish):
-            self.moves.command(cmd)
-        self.proc.stdin.write(wire+"\n")
-        self.proc.stdin.flush()
+            if name in limits and value.isdecimal() and 1 <= int(value) <= limits[name]:
+                return
+            if name in {"Move Overhead", "Slow Mover", "Skill Level", "Contempt", "Draw Value",
+                        "DrawScore", "MultiPVMargin", "UCI_ShowWDL"} and name in self.options:
+                kind, low, high = self.options[name]
+                if kind == "check" and value in ("true", "false"):
+                    return
+                if kind == "spin" and low and high and int(low) <= int(value) <= int(high):
+                    return
+        raise ValueError("无效引擎设置")
+
+    def timed_stop(self, timer):
+        with self.lock:
+            if self.timer is not timer or not self.inflight or self.stop_sent:
+                return
+            try:
+                self.send("stop", finish=True)
+                packet = self.packet(timedStop=True)
+            except (OSError, ValueError):
+                packet = self.packet(exited=True)
+        self.emit("onStudioEngine", packet)
+
+    def timing(self, data):
+        # 计时始于 go 已写入引擎管道。早返续算和引擎重连沿用同一手的预算。
+        now = time.monotonic()
+        self.task, self.role, self.attempt = data["task"], data["role"], data["attempt"]
+        self.arm = self.moves.key if self.role in ("move", "forecast") else None
+        budget = data.get("budget", self.task)
+        if self.budget != budget or self.attempt == 1:
+            self.budget, self.started = budget, now
+            limit = max(0, min(120000, data["limitMs"]))/1000
+            self.end = now + limit if limit else 0
+            self.minimum = now + max(0, min(30000, data["minMs"]))/1000
+            self.gate = max(self.minimum, self.end if data.get("exact") else 0)
+        if self.end:
+            floor = .1 if data.get("recover") else 0
+            timer = threading.Timer(max(floor, self.end-now), lambda: self.timed_stop(timer))
+            timer.daemon = True
+            self.timer = timer
+            timer.start()
+        return dict(timed=True, elapsedMs=round((now-self.started)*1000))
+
+    def send(self, cmd, finish=False, timing=None, now=False):
+        if (len(cmd)>65536 or re.search(r"[\r\n\0]", cmd)
+                or not re.match(r"^(uci|ucinewgame|isready|quit|go|stop|position|setoption|ponderhit|banmoves)( |$)", cmd)):
+            raise ValueError("无效引擎指令")
+        with self.lock:
+            if not self.proc or self.proc.poll() is not None:
+                raise ValueError("引擎已停止")
+            if cmd.split()[0] == "setoption":
+                self.configure(cmd)
+            wire = self.profile.command(cmd)
+            if not wire:
+                return
+            if cmd.split()[0] in ("position", "stop", "ucinewgame", "quit", "go"):
+                self.cancel_timer()
+            if cmd == "stop":
+                if now:
+                    self.gate = self.minimum
+                if not finish:
+                    self.moves.command(cmd)
+                if self.stop_sent or not self.inflight:
+                    return
+                self.stop_sent = True
+            else:
+                self.moves.command(cmd)
+                if cmd.startswith("go "):
+                    self.stop_sent = False
+                    self.inflight = True
+            self.proc.stdin.write(wire+"\n")
+            self.proc.stdin.flush()
+            if timing and cmd.startswith("go "):
+                return self.timing(timing)
+
+    def promote(self, op, data):
+        with self.lock:
+            m = self.moves
+            if not (self.proc and self.proc.poll() is None and m.key and not m.held and
+                    self.task == data.get("task") and self.moves.fen == data.get("fen")
+                    and m.fen and m.fen.split()[1:2] == [m.side] and m.posted != m.fen):
+                return dict(ready=False)
+            if op == "promoteSearch":
+                if self.profile.session != data.get("session") or self.role != "forecast" or self.arm != m.key:
+                    return dict(ready=False)
+            elif self.role != "read" or m.key != data.get("key") or m.best != data.get("move") or m.searching:
+                return dict(ready=False)
+            self.arm, self.role = m.key, "move"
+            self.gate = self.minimum = time.monotonic()+max(0, min(30000,data.get("minMs",0)))/1000
+            return dict(ready=True)
+
+    def valid(self, data):
+        return self.profile and (self.profile.session == "classic" or
+            (self.task == data.get("task") and self.role == "move" and self.arm == self.moves.key
+             and time.monotonic() >= self.gate))
+
+    def request(self, op, data):
+        if op == "start":
+            self.start(data["model"], data["variant"], data["session"])
+            return True
+        if not self.profile or data.get("session") != self.profile.session:
+            if op == "stop":
+                return True
+            raise ValueError("引擎会话已切换")
+        if op == "stop":
+            self.stop()
+        else:
+            return self.send(data["text"], finish=data.get("finish", False),
+                             timing=data.get("timing"), now=data.get("now",False)) or True
+        return True
+
 
 
 class Host:
@@ -95,7 +225,17 @@ class Host:
         self.closed = threading.Event()
         self.wake = threading.Event()
         self.moves = capture.Moves(self.emit)
-        self.engine = Engine(self.emit, self.moves)
+        self.devices = phone.Devices()
+        self.engine = Engine(self.engine_event, self.moves)
+        # 分析对比和双局赛各有独立进程、凭据和消息队列，不持有主窗口授权。
+        self.engines = [self.engine]
+        for lane in (1, 2):
+            def emit(_, packet, seat=lane):
+                self.emit("onLabPacket", {"lane":seat, "packet":packet})
+            self.engines.append(Engine(emit, capture.Moves(emit)))
+        self.library = desk_services.Library(HOME)
+        self.cloud = desk_services.Cloud()
+        self.power_state = None
         self.samples = Samples()
         self.choices = {}
         self.scanner = None
@@ -109,6 +249,19 @@ class Host:
     def emit(self, name, data):
         if not self.closed.is_set():
             self.window.run_js(f"window.{name}?.({json.dumps(data, ensure_ascii=False)})")
+
+    def engine_event(self, name, packet):
+        if packet["id"] == "classic":
+            if packet.get("exited"):
+                self.emit("onPikaExit", 1)
+            elif packet.get("text"):
+                self.emit("onPikaLine", packet["text"])
+        else:
+            self.emit(name, packet)
+
+    def control_status(self):
+        return dict(post=self.moves.ready, accessibility=self.moves.ready, version="3.3.0",
+                    path=str(VENDOR), connected=bool(self.target))
 
     def change(self, target=None, image=None, label=""):
         self.version += 1
@@ -219,12 +372,15 @@ class Host:
             raise ValueError("请恢复跟随并检查 Ctrl+Alt+. 急停键")
         if op == "seriesArm":
             capture.size(target)
-            return series.arm(target, data, capture.method(data.get("method", "window")))
+            device = self.devices.bind(data)
+            if target != self.target or data["session"] != self.source_id:
+                raise ValueError("原窗口已切换")
+            return series.arm(target, data, capture.method(data.get("method", "window")), device)
         series.verify(target, data)
         if op == "seriesNext":
             return series.advance()
         if op == "seriesCheck":
-            if series.route == "mouse" and win32gui.GetForegroundWindow() != target[0]:
+            if series.route in ("mouse", "ax") and win32gui.GetForegroundWindow() != target[0]:
                 series.pending = None
                 return dict(state="front")
             try:
@@ -239,7 +395,9 @@ class Host:
         self.closed.set()
         self.moves.reset_all()
         self.wake.set()
-        self.engine.stop()
+        self.cloud.cancel()
+        for engine in self.engines:
+            engine.stop()
 
     def request(self, op, data):
         if self.closed.is_set():
@@ -247,27 +405,75 @@ class Host:
         if op.startswith("series"):
             return self.rounds(op, data)
         if op == "changeInput":
-            return self.moves.change_input(self.target, data)
+            return self.moves.change_input(self.target, data, self.devices.bind(data))
         if op == "returnToSource":
             if not self.target or self.source_id != data.get("session"):
                 raise ValueError("原窗口已切换")
             capture.size(self.target)
             win32gui.SetForegroundWindow(self.target[0])
             return True
-        if op == "start":
-            self.engine.start(data["model"], data["variant"], data["session"])
-        elif op in ("send", "stop") and (not self.engine.profile or data.get("session") != self.engine.profile.session):
-            if op == "stop":
-                return
-            raise ValueError("引擎会话已切换")
-        elif op == "stop":
-            self.engine.stop()
-        elif op == "send":
-            if data.get("finish") and data["text"] == "stop":
-                self.engine.send("stop", finish=True)
-            else:
-                self.engine.send(data["text"])
-        elif op == "copy":
+        if op in ("start", "stop", "send"):
+            lane = data.get("lane", 0)
+            if lane not in (0, 1, 2):
+                raise ValueError("无效分析通道")
+            if lane and data.get("text", "").startswith("go ") and data.get("timing",{}).get("role") not in ("compare", "league"):
+                raise ValueError("副引擎只可用于对比和双局赛")
+            return self.engines[lane].request(op, data)
+        if op in ("promoteSearch", "claimSearch"):
+            if not self.target or self.paused:
+                return dict(ready=False)
+            return self.engine.promote(op, data)
+        if op == "pendingPlay":
+            if data.get("enabled") and not self.moves.ready:
+                raise ValueError("请检查 Ctrl+Alt+. 急停快捷键")
+            return True
+        if op == "thermal":
+            return desk_services.power()
+        if op == "readMove":
+            if data.get("text"):
+                background(desk_services.speak, data["text"])
+            return True
+        if op == "androidDevices":
+            return self.devices.list()
+        if op == "bookPick":
+            paths = self.window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=False,
+                          file_types=("只读棋库 (*.db;*.db3;*.sqlite;*.sqlite3;*.xqb)",))
+            return self.library.add(Path(paths[0])) if paths else False
+        if op == "bookLookup":
+            return self.library.lookup(data)
+        if op == "cloudLookup":
+            return self.cloud.lookup(data)
+        if op == "cloudCancel":
+            self.cloud.cancel()
+            return True
+        if op in ("controlState", "controlRequest"):
+            return self.control_status()
+        if op == "previewMove":
+            if (self.moves.key or self.moves.series.key or data["session"] != self.source_id or
+                    not self.target or self.paused or self.moves.best != data["move"] or self.moves.fen != data["fen"]):
+                raise ValueError("棋盘已变化，请重新分析")
+            target = self.target
+            image = capture.grab(target)
+            frame = self.scan(image, self.rect)
+            if frame.get("error") or self.target != target or data["session"] != self.source_id:
+                raise ValueError("等待棋盘稳定")
+            pair = capture.points(frame, data["grid"], data["move"], data["flipped"])
+            marks = [[x/image.width,y/image.height] for x,y in pair]
+            return dict(frame=frame, image=evidence.url(image), marks=marks, mapped=True,
+                        visible=win32gui.GetForegroundWindow()==target[0], access=self.control_status())
+        if op == "paste":
+            win32clipboard.OpenClipboard(self.window.native.Handle.ToInt64())
+            try:
+                return (win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
+                        if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT) else "")
+            finally:
+                win32clipboard.CloseClipboard()
+        if op == "url":
+            import webbrowser
+            if re.fullmatch(r"https://[^\s]+",data.get("url","")):
+                return webbrowser.open(data["url"])
+            return False
+        if op == "copy":
             win32clipboard.OpenClipboard(self.window.native.Handle.ToInt64())
             try:
                 win32clipboard.EmptyClipboard()
@@ -280,7 +486,10 @@ class Host:
             if not path:
                 return ""
             path = Path(path if isinstance(path, str) else path[0])
-            path.write_text(data["text"], encoding="utf8", newline="")
+            if data.get("binary") or data.get("png"):
+                path.write_bytes(base64.b64decode(data["text"].split(",")[-1], validate=True))
+            else:
+                path.write_text(data["text"], encoding="utf8", newline="")
             return str(path)
         elif op == "reader":
             self.hz = min(20, max(1, float(data["hz"])))
@@ -375,9 +584,12 @@ class Host:
                 raise ValueError("跟随已暂停")
             if data.get("sourceSession", self.source_id) != self.source_id:
                 raise ValueError("原窗口已切换")
-            return self.moves.arm(self.target, data["side"], data.get("method", "window"))
+            device = self.devices.bind(data)
+            if data.get("sourceSession", self.source_id) != self.source_id or self.paused:
+                raise ValueError("连线状态已经改变")
+            return self.moves.arm(self.target, data["side"], data.get("method", "window"), device)
         elif op == "disarm":
-            self.moves.reset_all()
+            self.moves.reset()
         elif op in ("holdMove", "resumeMove"):
             return self.moves.round(self.target, data, op == "resumeMove")
         elif op == "recheck":
@@ -388,13 +600,16 @@ class Host:
             if not self.moves.available(target):
                 self.moves.blocked = True
                 return dict(retry=True, waiting=True, block="window", reason="等待目标窗口恢复")
-            if self.moves.held or self.moves.fen != data["fen"] or self.moves.best != data["move"]:
+            if self.engine.task == data.get("task") and time.monotonic() < self.engine.gate:
+                return dict(retry=True, waiting=True, reason="等待步时结束")
+            if not self.engine.valid(data) or self.moves.held or self.moves.fen != data["fen"] or self.moves.best != data["move"]:
                 return dict(retry=True, rebind=True, reason="引擎着法已过期")
             try:
                 self.moves.check(target, data)
                 started = time.monotonic()
-                image = capture.grab(target)
-                frame = self.scan(image, self.rect)
+                device = self.moves.phone
+                image = device.image() if device else capture.grab(target)
+                frame = self.scan(image, () if device else self.rect)
                 self.moves.check(self.target, data)
             except (ValueError, win32gui.error):
                 self.moves.verify_key(self.target, data)
@@ -405,6 +620,8 @@ class Host:
             self.moves.proof = (ticket, started, frame, epoch, evidence.tiles(image, frame))
             return dict(frame=frame, ticket=ticket)
         elif op == "play":
+            if not self.engine.valid(data):
+                return dict(defer="等待本手引擎结果")
             return self.moves.play(self.target, data)
         elif op in ("reviewHand", "landHand", "closeHand"):
             return self.moves.recover(op, self.target, data, lambda image: self.scan(image, self.rect))
@@ -433,6 +650,13 @@ def main(test=None):
 
     window.events.before_show += configure
     window.events.closed += host.close
+    def power_state():
+        while not host.closed.wait(10):
+            value = desk_services.power()
+            if value != host.power_state:
+                host.power_state = value
+                host.emit("onThermal", value)
+    background(power_state)
     background(host.loop)
     background(host.moves.hotkey, host.closed)
     webview.start(test, (host,) if test else None, gui="edgechromium",

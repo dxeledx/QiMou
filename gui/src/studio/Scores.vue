@@ -1,6 +1,7 @@
 <script setup>
 import NumberField from './NumberField.vue'
 import { computed, ref, inject, watch, nextTick, onMounted } from 'vue'
+import CloudBook from './CloudBook.vue'
 import { darkEvent, labelEvent } from './records.js'
 import { notation, team } from './position.js'
 import { grade, stateOf } from './notation.js'
@@ -282,7 +283,7 @@ onMounted(scroll)
           <h3>当前局面的开局着法</h3>
           <button class="textlink" @click="openDialog('book')">管理</button>
         </div>
-
+        <CloudBook compact />
         <div v-for="b in book" :key="b.move" class="alternate row">
           <div class="grow">
             <b>{{ b.label }}</b>

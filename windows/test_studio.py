@@ -24,7 +24,7 @@ def check(host):
         wait(lambda: js("document.querySelectorAll('.man').length === 32"))
         w.run_js("document.querySelector('button[title=更多工具]').click()")
         wait(lambda: js("!!document.querySelector('.menu')"))
-        assert not js("document.querySelector('.menu').innerText.includes('经典揭棋界面')")
+        assert js("document.querySelector('.menu').innerText.includes('经典揭棋界面')")
         w.run_js("document.querySelector('button[title=更多工具]').click()")
         wait(lambda: js("Array.from(document.fonts).some(f => f.family.includes('Material Design Icons') && f.status === 'loaded')"))
         for size in (None, (960,680)):
@@ -35,26 +35,35 @@ def check(host):
                 const a = document.querySelector('.study-board').getBoundingClientRect()
                 const b = document.querySelector('.studio-side').getBoundingClientRect()
                 return a.width > 250 && a.left >= 0 && a.right <= b.left + 1 &&
-                       b.right <= innerWidth + 1 && document.querySelectorAll('.mode-switch button').length === 2
+                       b.right <= innerWidth + 1 && document.querySelectorAll('.variant button').length === 2
             })()"""), js("document.body.innerText.slice(0,350)")
         assert host.engine.proc is None
-        previous_variant = None
+        assert js("document.querySelectorAll('.desk-presets button').length === 4 && document.querySelectorAll('.top-tools button').length > 10")
+        wait(lambda: host.moves.ready)
+        w.run_js("document.querySelector('.top-tools [aria-label=自动走棋]').click()")
+        wait(lambda: js("document.querySelector('.top-tools [aria-label=自动走棋]').classList.contains('lit')"))
+        assert not host.moves.key and not host.engine.proc
+        w.run_js("document.querySelector('.top-tools .stop-tool').click()")
+        wait(lambda: not js("document.querySelector('.top-tools [aria-label=自动走棋]').classList.contains('lit')"))
+        print("Pre-armed without window, no click or engine, emergency stop OK", flush=True)
         for model, (variant, _) in PROFILES.items():
-            i = int(variant == "xiangqi")
-            w.run_js(f"document.querySelectorAll('.mode-switch button')[{i}].click()")
+            i = int(variant == "jieqi")
+            w.run_js(f"document.querySelectorAll('.variant button')[{i}].click()")
             time.sleep(.25)
             w.run_js(f"""(() => {{
               const el = document.querySelector('.engine-chooser select')
               el.value = '{model}'
               el.dispatchEvent(new Event('change', {{bubbles:true}}))
             }})()""")
-            # 切棋种后才需要手动启动。已开启自动分析时，同一棋种换引擎会自行重算；
-            # 此时旧进程可能已经退出而新进程尚未启动，再按一次开关反而会停止计算。
-            if previous_variant != variant:
+            # 拆棋现在持续搜索。等当前引擎真正开始计算，再用工作台收招。
+            time.sleep(.55)
+            if not (host.engine.profile and host.engine.profile.model == model and host.moves.searching):
                 w.run_js("window.onStudyAction(5)")
-            previous_variant = variant
             print("Checking", model, flush=True)
-            wait(lambda: host.engine.profile and host.engine.profile.model == model and host.moves.best and js("!!document.querySelector('.play-one')"))
+            wait(lambda: host.engine.profile and host.engine.profile.model == model and host.moves.searching)
+            time.sleep(.45)
+            w.run_js("window.onStudyAction(17)")
+            wait(lambda: host.moves.best and js("!!document.querySelector('.play-one')"))
             print(model, host.moves.best, host.moves.fen, flush=True)
         w.run_js("""(() => {
         const svg=document.querySelector('.study-board').cloneNode(true)
@@ -85,7 +94,7 @@ def check(host):
         w.run_js("document.querySelector('button[title^=悬浮棋盘]').click()")
         wait(lambda: js("!!document.querySelector('.floating')") and w.width < 600)
         w.run_js("document.querySelector('button[title^=恢复完整窗口]').click()")
-        wait(lambda: js("!!document.querySelector('.workspace')") and w.width >= 900)
+        wait(lambda: js("!!document.querySelector('.desktop-work')") and w.width >= 900)
         print("Studio: 7 engines, board detection, image input and floating window passed")
         # 只向本轮内存页面送测试棋盘，不选择其他应用，不授权点击。
         import json
@@ -102,7 +111,7 @@ def check(host):
             }})()""")
             wait(lambda: js(f"""(()=>{{
              const [m,r]=document.querySelectorAll('.automation select')
-             return m.value==='{route}' && r.value==='window' && r.options.length===3 &&
+             return m.value==='{route}' && r.value==='window' && r.options.length===5 &&
                     m.closest('.operation').scrollWidth<=m.closest('.operation').clientWidth+2
             }})()"""))
         assert not host.moves.key and not host.moves.series.key

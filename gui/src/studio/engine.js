@@ -370,7 +370,7 @@ export function createEngine(native, prefs, events = {}) {
     clearTimeout(finishTimer)
     if (!job.deadline || job.finishing || !job.inFlight) return
     const attempt = job.attempt
-    // macOS 由写入管道后的原生单调时钟先触发。WebView 定时器仅兜底，其它宿主使用同一套任务校验。
+    // Windows 由写入管道后的原生单调时钟先触发。WebView 定时器仅兜底，其它宿主使用同一套任务校验。
     const end =
       Math.max(job.deadline, job.recoveryFloor || 0) +
       (job.nativeClock ? 350 : 0)
@@ -750,6 +750,7 @@ export function createEngine(native, prefs, events = {}) {
       entry.rank > MAX_PV ||
       entry.bound ||
       !entry.pv.length ||
+      (job.allowed?.length && !job.allowed.includes(entry.pv[0])) ||
       !legal(job.p, ...parseMove(entry.pv[0]))
     )
       return

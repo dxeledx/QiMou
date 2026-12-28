@@ -1,5 +1,8 @@
 <script setup>
+import RunControls from './RunControls.vue'
+import ControlStatus from './ControlStatus.vue'
 import AutoControls from './AutoControls.vue'
+import MovePreview from './MovePreview.vue'
 import EngineChoice from './EngineChoice.vue'
 import { inject, computed, ref } from 'vue'
 import { team, modeTitle, notation } from './position.js'
@@ -30,7 +33,7 @@ function selectProfile(e) {
 }
 function confirmAndPlay() {
   if (!u.estimated || u.paused || c.arming.value || u.mode !== 'live') return
-  const enabled = c.armed.value
+  const enabled = c.enabled.value
   link.selectTurn(pos.value.turn)
   if (!enabled && link.actionable.value) link.series.manualPlay()
 }
@@ -42,6 +45,19 @@ function toggleAuto() {
 <template>
   <div class="pane connect">
     <EngineChoice />
+    <div v-if="u.mode !== 'live'" class="group row spread">
+      <label class="switch"
+        ><input
+          type="checkbox"
+          aria-label="自动走棋"
+          :checked="c.enabled.value"
+          @change="c.request"
+        /><span></span>自动走棋</label
+      >
+      <span class="smalltext muted">{{
+        c.queued.value ? c.shortHint.value : '可在连接前开启'
+      }}</span>
+    </div>
     <section v-if="!u.mode" class="summary introduction">
       <div class="row">
         <i aria-hidden="true" class="mdi mdi-monitor-screenshot"></i
@@ -154,17 +170,23 @@ function toggleAuto() {
         </button>
       </div>
       <AutoControls v-if="u.mode === 'live'" />
-
+      <ControlStatus
+        v-if="
+          c.needsPermission.value ||
+          /权限|辅助功能/.test(link.series.state.reason)
+        "
+      />
+      <RunControls v-if="u.mode === 'live'" />
       <div class="actions">
         <button class="standard" @click="link.crop">框选棋盘</button>
         <button class="standard" @click="link.applyCrop([])">自动定位</button>
         <button class="standard" @click="link.clearAnchor">重新接入</button>
       </div>
     </template>
-
+    <RunControls v-if="!u.mode" />
     <section v-if="!u.mode" class="group">
       <p class="smalltext muted">
-        选好窗口后可分别设置自动走棋和截图续盘。按 Ctrl+Alt+. 同时急停。
+        选好窗口后，可在这里设置自动走棋和截图续盘。预开只对本次连接有效，断开后需重新开启。
       </p>
     </section>
     <section class="group">
@@ -216,7 +238,10 @@ function toggleAuto() {
           <i aria-hidden="true" class="mdi mdi-trash-can-outline"></i>
         </button>
       </div>
-
+      <label class="switch" v-if="u.mode"
+        ><input type="checkbox" v-model="u.bindClock" /><span></span
+        >保存时绑定当前步时</label
+      >
       <form
         v-if="u.mode"
         class="row"
@@ -270,6 +295,13 @@ function toggleAuto() {
         >
           {{ c.receipt.value ? '确认本手未走' : '重新同步' }}
         </button>
+        <MovePreview />
+        <ControlStatus
+          v-if="
+            !c.needsPermission.value &&
+            !/权限|辅助功能/.test(link.series.state.reason)
+          "
+        />
       </template>
     </details>
     <details class="group" v-if="u.mode !== 'image'">

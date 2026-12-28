@@ -69,7 +69,6 @@ function setup(
   }
   const settings = {
     variant: 'xiangqi',
-    mode: 'time',
     pv: 1,
     ms: 260,
     threads: 1,
@@ -137,7 +136,6 @@ function setup(
             (move === 'h2e2' && hasPonder ? ' ' + reply : ''),
           active.task,
         )
-        if (role === 'move') emit(a, 'bestmove ' + move, active.task)
         if (role === 'scout') emit(a, 'bestmove ' + move, active.task)
       }
       if (a.text === 'stop' && active)
@@ -173,7 +171,6 @@ function setup(
     addEventListener() {},
     removeEventListener() {},
     confirm: () => true,
-    chrome: { webview: {} },
     pywebview: { api: { request: (op, data) => native({ op, ...data }) } },
   }
   const mod = { exports: {} }
@@ -225,6 +222,91 @@ function setup(
     position: () => p,
   }
 }
+for (const [kind, actual, hasPonder, fastHit] of [
+  ['猜中', 'h9g7', true, true],
+  ['猜错', 'b9c7', true, true],
+  ['主动寻找应手', 'h9g7', false, true],
+  ['命中仍按步时', 'h9g7', true, false],
+]) {
+  test('工作台整链 · ' + kind + '，只有当前手正式终值可提交', async (t) => {
+    const f = setup(t, { hasPonder, fastHit }),
+      c = f.studio.link.control
+    await f.connect()
+    await c.toggle()
+    await waitFor(() => f.searches.some((x) => x.role === 'move'))
+    f.studio.s.tab = 'score'
+    f.feed()
+    await delay(90)
+    assert.equal(f.checked.length, 0)
+    assert.equal(f.played.length, 0)
+    await waitFor(() => f.played.length === 1)
+    assert(f.checked[0].elapsed >= 260)
+    assert.equal(f.played[0].move, 'h2e2')
+    f.push('h2e2')
+    await waitFor(() => f.searches.some((x) => x.role === 'forecast'))
+    const branch = f.searches.find((x) => x.role === 'forecast')
+    assert.equal(f.studio.e.delivery, null)
+    assert.equal(f.studio.s.doc.nodes.length, 2)
+    assert.equal(f.studio.current.value.score, undefined)
+    assert.equal(f.studio.pos.value.turn, 'black')
+    assert.equal(
+      f.searches.some((x) => x.role === 'scout'),
+      !hasPonder,
+    )
+    f.push(actual)
+    await nextTick()
+    if (actual === 'b9c7' || !fastHit) {
+      await waitFor(
+        () => f.searches.filter((r) => r.role === 'move').length === 2,
+      )
+      f.receive({ id: branch.id, task: branch.task, text: 'bestmove h0g2' })
+      await delay(60)
+      assert.equal(f.played.length, 1)
+    }
+    await waitFor(() => f.played.length === 2)
+    assert.equal(f.played[1].fen, toFen(f.position()))
+    const direct = actual === 'h9g7' && fastHit
+    assert.equal(f.played[1].move, direct ? 'h0g2' : 'b0c2')
+    assert.equal(
+      f.requests.filter((r) => r.op === 'promoteSearch').length,
+      direct ? 1 : 0,
+    )
+    if (!direct) assert(f.checked[1].elapsed >= 260)
+    f.feed()
+    await delay(55)
+    assert.equal(f.played.length, 2)
+    assert(c.armed.value)
+  })
+}
+test('工作台整链 · 猜着期间急停，迟到的同坐标预测没有操作权', async (t) => {
+  const f = setup(t)
+  await f.connect()
+  await f.studio.link.control.toggle()
+  await waitFor(() => f.played.length === 1)
+  f.push('h2e2')
+  await waitFor(() => f.searches.some((r) => r.role === 'forecast'))
+  const old = f.searches.at(-1)
+  f.studio.emergency()
+  f.push('h9g7')
+  f.receive({ id: old.id, task: old.task, text: 'bestmove h0g2' })
+  await delay(380)
+  assert.equal(f.played.length, 1)
+  assert(!f.studio.link.control.armed.value)
+  assert.equal(f.studio.e.delivery, null)
+})
+test('工作台整链 · 单步确认只执行用户确认的一手，回读后不会接管下一步', async (t) => {
+  const f = setup(t)
+  await f.connect()
+  f.studio.forceNow()
+  await waitFor(() => f.studio.e.best)
+  await f.studio.link.submitOnce()
+  await waitFor(() => f.played.length === 1)
+  f.push('h2e2')
+  f.push('h9g7')
+  await delay(350)
+  assert.equal(f.played.length, 1)
+  assert(!f.studio.link.control.armed.value)
+})
 test('换色赛的固定暗底和积分重算不泄露到盘面或重复计分', () => {
   const p = initial('jieqi'),
     s = pairMatch(p, { a: 'jieqi', b: 'jqe', seed: 130, maxPly: 4 })
@@ -363,8 +445,66 @@ test('重发在线、旧会话的告警和断开都不会打断当前手', async
   assert(!control.armed.value)
 })
 
+test('预开后只在真实窗口稳定且轮次确认后绑定一次，断开清空', async (t) => {
+  const f = setup(t, { auto: false }),
+    { control: c } = f.studio.link
+  c.request()
+  assert(c.enabled.value && c.queued.value && !c.armed.value)
+  assert(
+    !f.requests.some(
+      (a) => a.op === 'arm' || a.op === 'play' || a.op === 'start',
+    ),
+  )
+  window.onScanStatus({ state: 'live', session: 90, label: '本地棋盘' })
+  f.feed(undefined, 1)
+  await nextTick()
+  assert(!f.requests.some((a) => a.op === 'arm'))
+  f.feed()
+  await waitFor(() => f.played.length === 1)
+  assert.equal(f.requests.filter((a) => a.op === 'arm').length, 1)
+  assert(c.enabled.value && c.armed.value && !c.queued.value)
+  window.onScanStatus({ state: 'off', session: 91 })
+  assert(!c.enabled.value)
+})
+test('未连接时可取消、急停；图片和过期授权都不能触发落子', async (t) => {
+  const f = setup(t, { auto: false }),
+    c = f.studio.link.control
+  c.request()
+  c.request()
+  assert(!c.enabled.value)
+  c.request()
+  window.onMoveDisabled('已紧急停止')
+  assert(!c.enabled.value)
+  window.onScanStatus({ state: 'image', session: 88, label: '截图' })
+  c.request()
+  window.onScanBoxes({ ...picture(f.position()), session: 88, sequence: 1 })
+  await nextTick()
+  assert(c.enabled.value && !c.armed.value)
+  c.request()
+  await f.connect()
+  await delay(130)
+  assert(!f.requests.some((a) => a.op === 'arm' || a.op === 'play'))
+})
+test('申请期间关闭开关，迟到的授权不重启走棋', async (t) => {
+  let done
+  const f = setup(t, {
+    auto: false,
+    handleInput: (a) =>
+      a.op === 'arm' ? new Promise((r) => (done = r)) : undefined,
+  })
+  await f.connect()
+  const c = f.studio.link.control
+  c.request()
+  await waitFor(() => c.arming.value && !!done)
+  c.request()
+  done('late')
+  await delay(100)
+  assert(!c.enabled.value && !f.played.length)
+})
+
 test('Windows · 窗口投递、续盘切换、跨两步和紧急停止相互独立', async (t) => {
   const f = setup(t, {
+    background: false,
     handleInput: (a) => {
       if (a.op === 'changeInput') return { ready: true }
       if (a.op === 'seriesArm') return 'round'

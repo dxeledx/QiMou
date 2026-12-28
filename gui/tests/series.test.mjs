@@ -182,17 +182,19 @@ test('收到急停后，晚到的续盘回调不能冻结走棋或重启开关',
   assert(!f.series.state.armed && !f.series.state.triggered)
 })
 
-const methods = ['window', 'direct', 'mouse']
+const methods = ['window', 'direct', 'mouse', 'ax', 'adb']
 for (const move of methods) {
-  test('走棋方式与三种续盘方式独立 · ' + move, async (t) => {
+  test('走棋方式与五种续盘方式独立 · ' + move, async (t) => {
     const f = fixture(t)
     f.ui.route = move
+    f.ui.device = 'target-1'
     await nextTick()
     for (const route of methods) {
       await f.series.chooseInput('series', route)
       await f.series.toggle()
       const request = f.calls.filter((a) => a.op === 'seriesArm').at(-1)
       assert.equal(request.params.method, route)
+      assert.equal(request.params.serial, route === 'adb' ? 'target-1' : '')
       assert.equal(f.ui.route, move)
       assert(f.series.state.armed && f.control.armed.value)
       await f.series.toggle()
@@ -206,8 +208,8 @@ test('运行中改方式不重置目标或局数，也不重新授权另一个�
   f.series.state.completed = 2
   f.series.state.clicked = [1]
   await f.series.chooseInput('move', 'direct')
-  await f.series.chooseInput('series', 'mouse')
-  assert.equal(f.ui.roundRoute, 'mouse')
+  await f.series.chooseInput('series', 'ax')
+  assert.equal(f.ui.roundRoute, 'ax')
   assert.equal(f.ui.route, 'direct')
   assert(f.control.armed.value && f.series.state.armed)
   assert.deepEqual([...f.series.state.clicked], [1])
@@ -216,7 +218,7 @@ test('运行中改方式不重置目标或局数，也不重新授权另一个�
   assert.equal(f.calls.filter((c) => c.op === 'seriesStop').length, 0)
   assert.deepEqual(f.calls.find((c) => c.op === 'changeInput').params, {
     channel: 'series',
-    method: 'mouse',
+    method: 'ax',
     serial: '',
     key: 'round-a',
   })
