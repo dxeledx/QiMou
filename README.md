@@ -2,20 +2,22 @@
 
 棋眸是一款中国象棋与揭棋分析工具，可跟随游戏或投屏窗口，分析候选着法、保存棋谱和复盘。Mac 和 Windows 版都包含 7 款引擎与本地识别模型。
 
-## 下载 3.3.0
+## 下载 3.4.0
 
 | 平台 | 安装 | 免安装与源码 |
 | --- | --- | --- |
-| Apple Silicon Mac | [下载 Mac 版](https://github.com/dxeledx/QiMou/releases/download/v3.3.0/QiMou-v3.3.0-arm64.zip) | [Mac 源码 ZIP](https://github.com/dxeledx/QiMou/releases/download/v3.3.0/QiMou-3.3.0-macos-Source.zip) |
-| Windows 10 / 11 x64 | [下载安装程序](https://github.com/dxeledx/QiMou/releases/download/v3.3.0/QiMou-Setup-3.3.0-win64.exe) | [便携版 ZIP](https://github.com/dxeledx/QiMou/releases/download/v3.3.0/QiMou-Portable-3.3.0-win64.zip) · [Windows 源码 ZIP](https://github.com/dxeledx/QiMou/releases/download/v3.3.0/QiMou-3.3.0-windows-Source.zip) |
+| Apple Silicon Mac | [下载 Mac 版](https://github.com/dxeledx/QiMou/releases/download/v3.4.0/QiMou-v3.4.0-arm64.zip) | [Mac 源码 ZIP](https://github.com/dxeledx/QiMou/releases/download/v3.4.0/QiMou-3.4.0-macos-Source.zip) |
+| Windows 10 / 11 x64 | [下载安装程序](https://github.com/dxeledx/QiMou/releases/download/v3.4.0/QiMou-Setup-3.4.0-win64.exe) | [便携版 ZIP](https://github.com/dxeledx/QiMou/releases/download/v3.4.0/QiMou-Portable-3.4.0-win64.zip) · [Windows 源码 ZIP](https://github.com/dxeledx/QiMou/releases/download/v3.4.0/QiMou-3.4.0-windows-Source.zip) |
 
-[本版说明](https://github.com/dxeledx/QiMou/releases/tag/v3.3.0) · [SHA-256 校验值](https://github.com/dxeledx/QiMou/releases/download/v3.3.0/SHA256SUMS.txt) · [历史版本](https://github.com/dxeledx/QiMou/releases)
+[本版说明](https://github.com/dxeledx/QiMou/releases/tag/v3.4.0) · [SHA-256 校验值](https://github.com/dxeledx/QiMou/releases/download/v3.4.0/SHA256SUMS.txt) · [历史版本](https://github.com/dxeledx/QiMou/releases)
 
 ## 本版要点
 
-- 未连接也可以预开自动走棋，确认实时窗口、棋盘和轮次后再执行。随时可以关闭，图片和本地棋谱不会触发外部点击。
-- 普通象棋在当前棋谱分支中主动避免单方长将循环。保留正常连续将军和将杀。
-- Windows 和 Mac 使用统一的分析、连线、复盘、练习布局，支持后台预测、双引擎对比、换色双局赛、局面库和开局库。
+- 实盘评分不再等待所有候选着法。局面变化后，若当前分数还没返回，最近的实盘分会注明「上手」或「前两手」。后台预测不会替代实盘分数。
+- 自动走棋和续盘可以分别选择「后台点击」。失焦后继续定向投递，目标窗口需要持续显示画面。若只选中了棋子，确认后只补终点。当三张独立新帧均支持同一原盘且没有选中信号时，允许放慢重试一次。
+- 右键点棋盘，选择「棋盘与外观」打开八款主题。棋子材质选「跟随棋盘」可以搭配各自的棋子。
+
+![烟雨江南、玄金夜阑、紫檀嵌铜、霁蓝潮生和桃花春信](docs/five-boards.png)
 
 在「连线」中可分别选择走棋与续盘的点击方式。默认使用后台点击。请保持目标窗口打开且未最小化。只在允许引擎辅助的场合开启自动操作。部分第三方客户端不接受后台输入。
 
@@ -37,6 +39,6 @@ git clone --branch windows --single-branch https://github.com/dxeledx/QiMou.git 
 
 ## 源码与许可证
 
-GitHub 在 Release 底部自动生成的 Source code 对应导航标签。要复现安装包请下载上表的专用源码，或使用 [macOS 版本标签](https://github.com/dxeledx/QiMou/tree/v3.3.0-macos) 和 [Windows 版本标签](https://github.com/dxeledx/QiMou/tree/v3.3.0-windows)。[版本索引](platforms.json) 记录两个平台的完整提交号。
+GitHub 在 Release 底部自动生成的 Source code 对应导航标签。要复现安装包请下载上表的专用源码，或使用 [macOS 版本标签](https://github.com/dxeledx/QiMou/tree/v3.4.0-macos) 和 [Windows 版本标签](https://github.com/dxeledx/QiMou/tree/v3.4.0-windows)。[版本索引](platforms.json) 记录两个平台的完整提交号。
 
 棋眸原名 JieqiVision-Mac。界面、引擎及模型的许可和上游来源见 [Mac 分支](https://github.com/dxeledx/QiMou/blob/macos/README.md#上游项目与许可) 与 [Windows 分支](https://github.com/dxeledx/QiMou/blob/windows/README.md#上游项目与许可)。

@@ -1,17 +1,17 @@
 {
-  "version": "3.3.0",
+  "version": "3.4.0",
   "platforms": {
     "macos": {
       "branch": "macos",
-      "tag": "v3.3.0-macos",
-      "commit": "46a4194ed94940e2202382d870d8a3ea80aab2be",
-      "source": "QiMou-3.3.0-macos-Source.zip"
+      "tag": "v3.4.0-macos",
+      "commit": "28069e0fb96fa09f251052811b93004610a5f469",
+      "source": "QiMou-3.4.0-macos-Source.zip"
     },
     "windows": {
       "branch": "windows",
-      "tag": "v3.3.0-windows",
-      "commit": "922167d2e6378116e2a2dcd666079aa5a5cd663f",
-      "source": "QiMou-3.3.0-windows-Source.zip"
+      "tag": "v3.4.0-windows",
+      "commit": "2c571abf474b4359e3fe97f728f5585d5693db40",
+      "source": "QiMou-3.4.0-windows-Source.zip"
     }
   }
 }
