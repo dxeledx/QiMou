@@ -1,5 +1,5 @@
 import { reactive, computed, watch, onUnmounted, nextTick } from 'vue'
-import { native, windows } from '../native'
+import { native } from '../native'
 import { toFen, keyOf, validate } from './position.js'
 import { perspectiveOf, mirror } from './records.js'
 import { dbQuery, dbRows, parseCloud } from './bookFormats.js'
@@ -37,7 +37,6 @@ export function useSources({
   const banks = computed(() => s.banks.banks.filter((b) => b.enabled && b.ref))
   const usable = computed(
     () =>
-      !windows &&
       !s.review &&
       !s.training &&
       !s.editing &&
@@ -71,7 +70,7 @@ export function useSources({
   function cancel() {
     ++round
     clearTimeout(delay)
-    if (cloud.loading && !windows) native('cloudCancel').catch(() => {})
+    if (cloud.loading) native('cloudCancel').catch(() => {})
     cloud.loading = false
   }
   function forget() {
@@ -205,7 +204,7 @@ export function useSources({
       id = identity.value
     db.rows = {}
     db.status = {}
-    if (!banks.value.length || s.editing || s.training || s.review || windows) {
+    if (!banks.value.length || s.editing || s.training || s.review) {
       db.loading = false
       return
     }

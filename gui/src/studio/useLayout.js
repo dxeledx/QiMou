@@ -70,7 +70,12 @@ export function useLayout(api) {
       ),
     ),
   )
-  const lower = computed(() => saved.value.lower || current.value[4])
+  // 旧布局可能停在诊断页。底栏回到该工作区的棋谱或候选，详细记录仍可从工具栏打开。
+  const lower = computed(() =>
+    ['moves', 'lines', 'book'].includes(saved.value.lower)
+      ? saved.value.lower
+      : current.value[4],
+  )
   const style = computed(() => ({
     '--side': side.value + 'px',
     '--dock': bottom.value + 'px',
@@ -161,21 +166,20 @@ export function useLayout(api) {
               ? '等待行棋方'
               : {
                   lost: '原窗口断流',
-                  settling: '正在复核',
+                  settling: '同步中',
                   locked: '画面同步',
                   covered: '画面遮挡',
-                  soft: '交叉验证',
+                  soft: '同步中',
                   searching: '定位棋盘',
                 }[ui.phase] || '等待画面',
   )
   const task = computed(() => {
     const r = link.series.state
-    if (r.triggered) return r.reason || '等待下一局'
-    if (r.checkingButton) return '复核续盘按钮'
+    if (r.triggered) return '等待新局'
     if (control.receipt.value || control.waitingForChange.value)
-      return control.hint.value
-    if (control.held.value) return control.hint.value
-    if (control.arming.value) return '核对操作权限'
+      return control.shortHint.value
+    if (control.held.value) return control.shortHint.value
+    if (control.arming.value) return '正在开启'
     if (e.phase === 'booting') return '加载引擎'
     if (e.phase === 'recovering') return '引擎恢复中'
     if (e.phase === 'error') return '引擎不可用'
@@ -199,9 +203,9 @@ export function useLayout(api) {
         ? '限定搜索'
         : team(pos.value.turn) + ' · 持续分析'
     }
-    if (control.armed.value) return control.hint.value
+    if (control.armed.value) return control.shortHint.value
     if (e.phase === 'stopping') return '结束搜索'
-    if (ui.mode && ui.phase !== 'locked') return ui.message
+    if (ui.mode && ui.phase !== 'locked') return link.brief.value
     if (e.limit) return e.limit
     if (e.best || e.pv.length) return '分析已停止'
     return api.skippedOpponent.value ? '等待我方走棋' : '引擎待命'

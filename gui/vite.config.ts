@@ -4,44 +4,15 @@ import path from 'path'
 const host = process.env.TAURI_DEV_HOST
 
 // https://vitejs.dev/config/
-export default defineConfig(async ({ mode }) => ({
-  plugins: [
-    mode === 'windows' && {
-      name: 'studio-windows-labels',
-      enforce: 'pre',
-      // Windows 宿主只打包双棋工作台，经典工具及其依赖由 Mac 入口单独加载。
-      transformIndexHtml: {
-        order: 'pre',
-        handler(html) {
-          return html.replace('/src/main.ts', '/src/windows.ts')
-        },
-      },
-      transform(source, id) {
-        if (!id.includes('/studio/') || !/\.(vue|js)$/.test(id)) return
-        return source
-          .replaceAll('⌘ ⇧ ', 'Ctrl+Shift+')
-          .replaceAll('⌘⇧', 'Ctrl+Shift+')
-          .replace(/⌘ ?/g, 'Ctrl+')
-          .replaceAll('⌃ ⌥ .', 'Ctrl+Alt+.')
-          .replaceAll('紧急停止走棋和续盘', '紧急停止走棋')
-          .replaceAll('PGO 优化', 'Windows x64')
-      },
-    },
-    vue(),
-  ],
+export default defineConfig(async () => ({
+  plugins: [vue()],
   esbuild: { pure: ['console.log', 'console.debug', 'console.info'] },
   base: './',
-  // WebView2 loads ES modules directly. IIFE asset URLs depend on
-  // document.currentScript, which is null in a module script.
-  build:
-    mode === 'windows'
-      ? { target: 'es2020' }
-      : {
-          target: 'safari16',
-          rollupOptions: {
-            output: { inlineDynamicImports: true, format: 'iife' },
-          },
-        },
+  // WKWebView 直接从应用包读取资源，统一使用单文件脚本。
+  build: {
+    target: 'safari16',
+    rollupOptions: { output: { inlineDynamicImports: true, format: 'iife' } },
+  },
   resolve: {
     alias: {
       '@tauri-apps/api/core': path.resolve(__dirname, './src/native.ts'),

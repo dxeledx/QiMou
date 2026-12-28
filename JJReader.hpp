@@ -5,9 +5,7 @@
 #include <array>
 #include <vector>
 #include <cstdint>
-#ifdef __APPLE__
 #import <Cocoa/Cocoa.h>
-#endif
 
 // 模板只存棋盘格内的笔画统计量。明暗和阵营分开判定，亮度归一化避免投屏色偏。
 namespace JJ {
@@ -40,7 +38,6 @@ inline const auto &centers(){
 }
 struct Point {float x,y,u,v;};
 using Boxes=std::vector<std::array<double,6>>;
-#ifdef __APPLE__
 // 苹果端的逐格识别和点击前网格校验均接收 NSArray，两个入口共用同一套六列转换。
 inline Boxes boxList(NSArray *boxes){
     Boxes input;
@@ -50,7 +47,6 @@ inline Boxes boxList(NSArray *boxes){
                          [b[3] doubleValue],[b[4] doubleValue],[b[5] doubleValue]});
     return input;
 }
-#endif
 struct Grid {
     double x,y,dx,dy;
     // JJ 竖屏上沿稍窄，河界附近的交点比线性等分高半个笔画。
@@ -115,7 +111,6 @@ struct Cell {int id=-1;float match=0,lead=0,wood=0,red=0,shade=0,contrast=0; boo
 struct Raster{
     int w,h;
     std::vector<uint8_t> pixels;
-#ifdef __APPLE__
     explicit Raster(CGImageRef image):w((int)CGImageGetWidth(image)),h((int)CGImageGetHeight(image)),pixels(size_t(w)*h*4) {
         CGColorSpaceRef cs=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         CGContextRef ctx=CGBitmapContextCreate(pixels.data(),w,h,8,4*w,cs,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
@@ -123,9 +118,6 @@ struct Raster{
         if(!ctx)throw std::runtime_error("无法解码采样图像");
         CGContextDrawImage(ctx,CGRectMake(0,0,w,h),image);CGContextRelease(ctx);
     }
-#else
-    Raster(int width,int height,const uint8_t *rgba):w(width),h(height),pixels(rgba,rgba+size_t(w)*h*4){}
-#endif
     Cell score(double cx,double cy,double sx,double sy,bool detectedBack=false,int inward=0,bool tray=false)const{
         Cell cell;
         // 取格内绿通道 G 与红色分量 R-G 的协方差。红字和红圈越暗越偏红，
@@ -293,7 +285,6 @@ inline Result inspectGrid(const Raster &source,const Boxes &boxes,Grid &grid,dou
     if(empty<23)result.solid=0;
     return result;
 }
-#ifdef __APPLE__
 inline NSDictionary *inspect(CGImageRef image,NSArray *boxes,CGRect bounds,CGPoint offset=CGPointZero){
     Grid grid{bounds.origin.x,bounds.origin.y,bounds.size.width/8,bounds.size.height/9};
     const auto input=boxList(boxes);
@@ -304,9 +295,7 @@ inline NSDictionary *inspect(CGImageRef image,NSArray *boxes,CGRect bounds,CGPoi
         [entries addObject:@[@(a[0]),@(a[1]),@(a[2]),@(a[3]),@(a[4]),@(a[5]),@(bool(a[6])),@(a[7])]];
     return @{@"solid":@(result.solid),@"fit":@[@(grid.x),@(grid.y),@(grid.dx),@(grid.dy)],@"squares":entries};
 }
-#endif
 }
-#ifdef __APPLE__
 // 只有命中的棋盘区域才可复用。比较每个小块的亮度和颜色，不能用整图平均淹没单格变化。
 // 此缓存只用于连续预览，点击前的独立复核始终走完整识别。
 class BoardCache {
@@ -347,5 +336,3 @@ public:
         CGContextDrawImage(ctx,CGRectMake(0,0,W,H),crop);CGContextRelease(ctx);CGImageRelease(crop);return true;
     }
 };
-
-#endif

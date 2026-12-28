@@ -1,7 +1,6 @@
 import { createApp } from 'vue'
 import App from './App.vue'
 import Studio from './studio/Studio.vue'
-import { windows } from './native'
 
 // Import Vuetify
 import 'vuetify/styles'
@@ -63,7 +62,7 @@ const vuetify = createVuetify({
 })
 
 // 经典工具只在 Mac 端手动打开，默认工作台使用按棋种隔离的分析会话。
-const classic = !windows && sessionStorage.getItem('jq-classic') === '1'
+const classic = sessionStorage.getItem('jq-classic') === '1'
 const app = createApp(classic ? App : Studio)
 
 // Initialize i18n
@@ -75,7 +74,7 @@ app.use(vuetify)
 // Initialize panel manager
 if (classic) usePanelManager().initialize()
 // 只在经典界面显示返回双棋工作台的入口。
-if (classic && !windows) {
+if (classic) {
   const back = document.createElement('button')
   back.textContent = '返回双棋'
   back.style.cssText =

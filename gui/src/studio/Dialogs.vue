@@ -1,5 +1,4 @@
 <script setup>
-import { windows } from '../native'
 import BookDesk from './BookDesk.vue'
 import League from './League.vue'
 import TimeControl from './TimeControl.vue'
@@ -218,23 +217,19 @@ const commands = [
   ['Home / End', '开局 / 末局'],
   ['⌘ ⇧ M', '切换悬浮棋盘'],
   ['⌘ K', '开始或停止分析'],
-  ...(!windows
-    ? [
-        ['空格', '持续分析 / 停止'],
-        ['U / F', '悔棋 / 翻转视图'],
-        ['⌘ B', '本机棋谱库'],
-        ['⌘ ⇧ R', '只让本手提前收招'],
-      ]
-    : []),
+  ...[
+    ['空格', '持续分析 / 停止'],
+    ['U / F', '悔棋 / 翻转视图'],
+    ['⌘ B', '本机棋谱库'],
+    ['⌘ ⇧ R', '只让本手提前收招'],
+  ],
   ['⌘ ,', '打开设置'],
   ['右键拖动', '画箭头，再画一次移除'],
-  ...(!windows
-    ? [
-        ['⌘ 1 至 4', '切换四种布局'],
-        ['棋盘获焦时', '方向键选点，回车落子'],
-        ['右键单击', '分析此子、限定或排除落点'],
-      ]
-    : []),
+  ...[
+    ['⌘ 1 至 4', '切换四种布局'],
+    ['棋盘获焦时', '方向键选点，回车落子'],
+    ['右键单击', '分析此子、限定或排除落点'],
+  ],
 ]
 </script>
 <template>
@@ -390,7 +385,7 @@ const commands = [
             <button
               v-for="t in [
                 ['settings', '引擎'],
-                ...(!windows ? [['time', '用时']] : []),
+                ['time', '用时'],
                 ['display', '棋盘'],
                 ['link', '连线'],
               ]"
@@ -401,69 +396,16 @@ const commands = [
               {{ t[1] }}
             </button>
           </div>
-          <TimeControl v-if="tab === 'time' && !windows" />
+          <TimeControl v-if="tab === 'time'" />
           <template v-else-if="tab === 'settings'">
             <EngineChoice settings />
-            <div v-if="!windows" class="row spread">
+            <div class="row spread">
               <span>拆棋模式</span><b>持续分析</b
               ><button class="quiet" @click="tab = 'time'">
                 自动走棋用时<i class="mdi mdi-chevron-right"></i>
               </button>
             </div>
-            <template v-if="windows">
-              <div class="field">
-                <span>搜索上限</span
-                ><select v-model="s.form.mode">
-                  <option value="time">固定用时</option>
-                  <option value="depth">固定深度</option>
-                  <option value="infinite">持续分析</option>
-                </select>
-              </div>
-              <label class="field" v-if="s.form.mode !== 'depth'">
-                {{ s.form.mode === 'time' ? '每步用时' : '电脑走棋用时' }}
-                <NumberField
-                  v-model="s.form.ms"
-                  label="每步用时"
-                  :min="100"
-                  :max="120000"
-                  unit="ms"
-                />
-              </label>
-              <template v-else>
-                <label class="field"
-                  >深度
-                  <NumberField
-                    v-model="s.form.depth"
-                    label="搜索深度"
-                    :max="MAX_DEPTH"
-                  />
-                </label>
-                <label class="field"
-                  >深度搜索用时上限
-                  <NumberField
-                    v-model="s.form.depthSeconds"
-                    label="深度搜索用时上限"
-                    :min="0"
-                    :max="MAX_DEPTH_SECONDS"
-                    unit="秒"
-                  />
-                </label>
-                <label class="field"
-                  >自动走棋用时上限
-                  <NumberField
-                    v-model="s.form.autoDepthMs"
-                    label="自动走棋用时上限"
-                    :min="0"
-                    :max="120000"
-                    unit="ms"
-                  />
-                </label>
-                <p class="smalltext muted">
-                  限时填 0
-                  可取消对应限制。达到深度或时间上限就取招，自动走棋取较短的有效限时。
-                </p>
-              </template>
-            </template>
+
             <label class="field" v-if="optionModel.id !== 'eleeye'">
               线程数
               <NumberField
@@ -488,9 +430,7 @@ const commands = [
             </p>
             <p v-else class="smalltext muted">
               本机
-              {{
-                maxThreads
-              }}
+              {{ maxThreads }}
               个可用逻辑核。置换表用于缓存搜索结果，独立于模型和其他内存。
               <span v-if="s.form.hash > maxHash / 2"
                 >大容量置换表可能影响其他应用，建议按需分配。</span
@@ -505,7 +445,7 @@ const commands = [
                 unit="路"
               />
             </label>
-            <details v-if="!windows" class="group secondary-settings">
+            <details class="group secondary-settings">
               <summary>
                 副引擎资源 · {{ s.form.compareThreads }} 线程 /
                 {{ s.form.compareHash }} MB
@@ -542,134 +482,129 @@ const commands = [
                 type="checkbox"
                 v-model="s.form.autoCollectGames"
             /></label>
-            <template v-if="!windows">
-              <label class="field"
-                >系统过热时暂停预测<input
-                  type="checkbox"
-                  v-model="s.form.energy"
-              /></label>
-              <label class="field"
-                >记录本机诊断事件<input
-                  type="checkbox"
-                  v-model="s.form.diagnostic"
-              /></label>
-              <details
-                class="group"
-                v-if="
-                  e.options.length &&
-                  e.model === selectedModel(variant, s.form).id
-                "
-              >
-                <summary>当前引擎选项 · {{ e.options.length }} 项</summary>
-                <div class="opts-grid" v-if="s.form.tuning[e.model]">
-                  <p class="muted smalltext">
-                    仅开放已声明且可安全调整的参数。恢复默认后下次加载生效。
-                  </p>
-                  <div
-                    class="field"
-                    v-for="opt in e.options.filter(editableOption)"
-                    :key="opt.name"
+
+            <label class="field"
+              >系统过热时暂停预测<input type="checkbox" v-model="s.form.energy"
+            /></label>
+            <label class="field"
+              >记录本机诊断事件<input
+                type="checkbox"
+                v-model="s.form.diagnostic"
+            /></label>
+            <details
+              class="group"
+              v-if="
+                e.options.length &&
+                e.model === selectedModel(variant, s.form).id
+              "
+            >
+              <summary>当前引擎选项 · {{ e.options.length }} 项</summary>
+              <div class="opts-grid" v-if="s.form.tuning[e.model]">
+                <p class="muted smalltext">
+                  仅开放已声明且可安全调整的参数。恢复默认后下次加载生效。
+                </p>
+                <div
+                  class="field"
+                  v-for="opt in e.options.filter(editableOption)"
+                  :key="opt.name"
+                >
+                  <span>{{ opt.name }}</span>
+                  <input
+                    v-if="opt.type === 'spin'"
+                    type="number"
+                    :min="opt.min"
+                    :max="opt.max"
+                    :placeholder="opt.initial"
+                    v-model.number="s.form.tuning[e.model][opt.name]"
+                  />
+                  <input
+                    v-else
+                    type="checkbox"
+                    :checked="
+                      s.form.tuning[e.model][opt.name] ?? opt.initial === 'true'
+                    "
+                    @change="
+                      s.form.tuning[e.model][opt.name] = $event.target.checked
+                    "
+                  />
+                  <button
+                    class="quiet"
+                    @click="delete s.form.tuning[e.model][opt.name]"
                   >
-                    <span>{{ opt.name }}</span>
-                    <input
-                      v-if="opt.type === 'spin'"
-                      type="number"
-                      :min="opt.min"
-                      :max="opt.max"
-                      :placeholder="opt.initial"
-                      v-model.number="s.form.tuning[e.model][opt.name]"
-                    />
-                    <input
-                      v-else
-                      type="checkbox"
-                      :checked="
-                        s.form.tuning[e.model][opt.name] ??
-                        opt.initial === 'true'
-                      "
-                      @change="
-                        s.form.tuning[e.model][opt.name] = $event.target.checked
-                      "
-                    />
-                    <button
-                      class="quiet"
-                      @click="delete s.form.tuning[e.model][opt.name]"
-                    >
-                      复位
-                    </button>
-                  </div>
-                  <p class="muted smalltext" style="overflow-wrap: anywhere">
-                    {{ e.options.map((o) => o.name).join(' · ') }}
-                  </p>
+                    复位
+                  </button>
                 </div>
-              </details>
-            </template>
+                <p class="muted smalltext" style="overflow-wrap: anywhere">
+                  {{ e.options.map((o) => o.name).join(' · ') }}
+                </p>
+              </div>
+            </details>
           </template>
           <template v-else-if="tab === 'display'">
-            <template v-if="!windows">
-              <label class="field"
-                >界面字号<select v-model.number="s.form.scale">
-                  <option v-for="n in [95, 100, 110, 120]" :value="n">
-                    {{ n }}%
-                  </option>
-                </select></label
-              >
-              <label class="field"
-                >宽屏工具栏显示文字<input
-                  type="checkbox"
-                  v-model="s.form.toolLabels"
-              /></label>
-              <label class="field"
-                >高对比度<input type="checkbox" v-model="s.form.contrast"
-              /></label>
-              <label class="field"
-                >棋盘坐标<select v-model="s.form.coordinates">
-                  <option value="chinese">中文路数</option>
-                  <option value="iccs">ICCS 坐标</option>
-                </select></label
-              >
-              <label class="field"
-                >候选记谱<select v-model="s.form.viewNotation">
-                  <option value="cn">中文</option>
-                  <option value="iccs">ICCS</option>
-                </select></label
-              >
-              <label class="field"
-                >棋子材质<select v-model="s.form.pieceType">
-                  <option value="classic">跟随棋盘</option>
-                  <option value="wood">木纹</option>
-                  <option value="porcelain">白瓷</option>
-                  <option value="paper">素色</option>
-                </select></label
-              >
-              <label class="field"
-                >主箭头颜色<select v-model="s.form.arrowTone">
-                  <option value="jade">青绿</option>
-                  <option value="blue">靛蓝</option>
-                  <option value="violet">紫色</option>
-                </select></label
-              >
-              <label class="field"
-                >候选箭头上限<select v-model.number="s.form.candidateArrows">
-                  <option v-for="n in [1, 2, 3, 4, 5]" :key="n" :value="n">
-                    {{ n }} 路
-                  </option>
-                </select></label
-              >
-              <label class="field"
-                >显示上一步<input type="checkbox" v-model="s.form.lastHint"
-              /></label>
-              <label class="field"
-                >单键快捷操作<input type="checkbox" v-model="s.form.keyboard"
-              /></label>
-              <label class="field"
-                >着法播报<select v-model="s.form.announce">
-                  <option value="off">关闭</option>
-                  <option value="all">双方</option>
-                  <option value="mine">仅我方</option>
-                  <option value="other">仅对手</option>
-                </select></label
-              >
-            </template>
+            <label class="field"
+              >界面字号<select v-model.number="s.form.scale">
+                <option v-for="n in [95, 100, 110, 120]" :value="n">
+                  {{ n }}%
+                </option>
+              </select></label
+            >
+            <label class="field"
+              >宽屏工具栏显示文字<input
+                type="checkbox"
+                v-model="s.form.toolLabels"
+            /></label>
+            <label class="field"
+              >高对比度<input type="checkbox" v-model="s.form.contrast"
+            /></label>
+            <label class="field"
+              >棋盘坐标<select v-model="s.form.coordinates">
+                <option value="chinese">中文路数</option>
+                <option value="iccs">ICCS 坐标</option>
+              </select></label
+            >
+            <label class="field"
+              >候选记谱<select v-model="s.form.viewNotation">
+                <option value="cn">中文</option>
+                <option value="iccs">ICCS</option>
+              </select></label
+            >
+            <label class="field"
+              >棋子材质<select v-model="s.form.pieceType">
+                <option value="classic">跟随棋盘</option>
+                <option value="wood">木纹</option>
+                <option value="porcelain">白瓷</option>
+                <option value="paper">素色</option>
+              </select></label
+            >
+            <label class="field"
+              >主箭头颜色<select v-model="s.form.arrowTone">
+                <option value="jade">青绿</option>
+                <option value="blue">靛蓝</option>
+                <option value="violet">紫色</option>
+              </select></label
+            >
+            <label class="field"
+              >候选箭头上限<select v-model.number="s.form.candidateArrows">
+                <option v-for="n in [1, 2, 3, 4, 5]" :key="n" :value="n">
+                  {{ n }} 路
+                </option>
+              </select></label
+            >
+            <label class="field"
+              >显示上一步<input type="checkbox" v-model="s.form.lastHint"
+            /></label>
+            <label class="field"
+              >单键快捷操作<input type="checkbox" v-model="s.form.keyboard"
+            /></label>
+            <label class="field"
+              >着法播报<select v-model="s.form.announce">
+                <option value="off">关闭</option>
+                <option value="all">双方</option>
+                <option value="mine">仅我方</option>
+                <option value="other">仅对手</option>
+              </select></label
+            >
+
             <label class="field"
               >界面主题<select v-model="s.form.theme">
                 <option value="auto">跟随系统</option>
@@ -707,7 +642,7 @@ const commands = [
           </template>
           <template v-else>
             <p class="note">
-              开启自动走棋前，请先确认棋盘和轮次。<span v-if="!windows"
+              开启自动走棋前，请先确认棋盘和轮次。<span
                 >需要自动续盘时，在「连线」里点击「截图选点」。</span
               >
             </p>
@@ -734,12 +669,12 @@ const commands = [
               <NumberField
                 v-model="s.form.gap"
                 label="选子与落子间隔"
-                :min="windows ? 160 : 140"
+                :min="140"
                 :max="550"
                 unit="ms"
               />
             </label>
-            <ControlStatus v-if="!windows" />
+            <ControlStatus />
             <p class="smalltext muted">
               实际识别速度取决于窗口大小和计算耗时。关闭或切换窗口后需要重新选择。只有允许使用引擎的场合才可启用自动走棋。
             </p>
@@ -903,7 +838,7 @@ const commands = [
               </option>
             </select></label
           >
-          <details v-if="!windows">
+          <details>
             <summary>地点、轮次与标签</summary>
             <div class="opts-grid">
               <label
@@ -941,7 +876,7 @@ const commands = [
             </button>
           </div>
           <hr />
-          <label class="field" v-if="!windows"
+          <label class="field"
             >导出范围<select v-model="s.form.public">
               <option :value="true">公开谱 · 隐去私有信息</option>
               <option :value="false">完整档案 · 仅本机</option>
@@ -970,22 +905,16 @@ const commands = [
             >
               PGN
             </button>
+            <button class="standard" @click="exportGame('html')">图文谱</button>
             <button
-              v-if="!windows"
-              class="standard"
-              @click="exportGame('html')"
-            >
-              图文谱
-            </button>
-            <button
-              v-if="!windows && variant === 'xiangqi'"
+              v-if="variant === 'xiangqi'"
               class="standard"
               @click="exportGame('xqf')"
             >
               XQF 主线
             </button>
             <button
-              v-if="!windows && variant === 'xiangqi'"
+              v-if="variant === 'xiangqi'"
               class="standard"
               @click="exportGame('txt')"
             >
@@ -1077,7 +1006,7 @@ const commands = [
               保存本局
             </button>
           </div>
-          <div class="row spread" v-if="!windows">
+          <div class="row spread">
             <select v-model="s.filterVariant">
               <option value="">全部棋种</option>
               <option value="xiangqi">象棋</option>
@@ -1197,8 +1126,8 @@ const commands = [
             </button>
           </div>
         </template>
-        <League v-else-if="!windows && s.modal === 'league'" />
-        <BookDesk v-else-if="!windows && s.modal === 'book'" />
+        <League v-else-if="s.modal === 'league'" />
+        <BookDesk v-else-if="s.modal === 'book'" />
         <template v-else-if="s.modal === 'book'">
           <div class="row">
             <h3>当前局面</h3>
@@ -1293,43 +1222,38 @@ const commands = [
           </div>
         </template>
         <template v-else-if="s.modal === 'log'">
-          <template v-if="!windows">
-            <div class="row spread">
-              <h3>任务与回执</h3>
-              <button class="small" @click="exportJournal">导出脱敏诊断</button>
+          <div class="row spread">
+            <h3>任务与回执</h3>
+            <button class="small" @click="exportJournal">导出脱敏诊断</button>
+          </div>
+          <div class="diag-summary">
+            <span
+              >预测命中 {{ s.ponder.hits }} /
+              {{ s.ponder.hits + s.ponder.misses }}</span
+            >
+            <span>复核重试 {{ link.control.retries.value }}</span>
+            <span>选中复核 {{ link.control.landingChecks.value }}</span>
+            <span>补发终点 {{ link.control.landings.value }}</span>
+            <span>最近回读 {{ link.control.receiptMs.value || '—' }} ms</span>
+            <span>工作线程 {{ e.threads || '—' }}</span>
+            <span>置换表 {{ e.hash ? e.hash + ' MB' : '—' }}</span>
+          </div>
+          <div class="diag-log" v-if="journal.rows.length">
+            <div v-for="(r, i) in journal.rows.slice(0, 120)" :key="i">
+              <span>{{ (r.ms / 1000).toFixed(2) }} s</span
+              ><span>局 {{ r.game }}</span
+              ><b>{{ r.event }}{{ r.task ? ' · #' + r.task : '' }}</b
+              ><span>{{
+                r.duration != null || r.elapsed != null
+                  ? (r.duration ?? r.elapsed) + ' ms'
+                  : ''
+              }}</span>
             </div>
-            <div class="diag-summary">
-              <span
-                >预测命中 {{ s.ponder.hits }} /
-                {{ s.ponder.hits + s.ponder.misses }}</span
-              >
-              <span>复核重试 {{ link.control.retries.value }}</span>
-              <span v-if="!windows"
-                >选中复核 {{ link.control.landingChecks.value }}</span
-              >
-              <span v-if="!windows"
-                >补发终点 {{ link.control.landings.value }}</span
-              >
-              <span>最近回读 {{ link.control.receiptMs.value || '—' }} ms</span>
-              <span>工作线程 {{ e.threads || '—' }}</span>
-              <span>置换表 {{ e.hash ? e.hash + ' MB' : '—' }}</span>
-            </div>
-            <div class="diag-log" v-if="journal.rows.length">
-              <div v-for="(r, i) in journal.rows.slice(0, 120)" :key="i">
-                <span>{{ (r.ms / 1000).toFixed(2) }} s</span
-                ><span>局 {{ r.game }}</span
-                ><b>{{ r.event }}{{ r.task ? ' · #' + r.task : '' }}</b
-                ><span>{{
-                  r.duration != null || r.elapsed != null
-                    ? (r.duration ?? r.elapsed) + ' ms'
-                    : ''
-                }}</span>
-              </div>
-            </div>
-            <p class="muted smalltext">
-              仅导出本机相对时刻和任务状态，不含图像、窗口名、FEN、授权信息和下方的原始引擎输出。
-            </p>
-          </template>
+          </div>
+          <p class="muted smalltext">
+            仅导出本机相对时刻和任务状态，不含图像、窗口名、FEN、授权信息和下方的原始引擎输出。
+          </p>
+
           <div class="row">
             <b>{{ e.id || modeTitle(variant) }}</b
             ><span class="spacer"></span>重连 {{ e.restarts }} 次<button
@@ -1374,29 +1298,23 @@ const commands = [
             使用本地模型和引擎，识别可能受皮肤、遮挡和缩放影响。仅在允许引擎辅助的场景启用自动操作。普通象棋的
             NNUE 权重未经许可不得商用。比赛长捉等复杂棋例需人工复核。
           </p>
-          <p v-if="windows">
-            在「分析」或「连线」顶部切换下棋 AI。按 Ctrl+Alt+.
-            紧急停止自动走棋。
-          </p>
-          <p v-else>
+
+          <p>
             「引擎」和「跟随」顶部可切换下棋 AI。「连线 →
             截图选点」可记录结算按钮。先试识别并保存，再手动开启自动续盘。紧急停止请按
             ⌃⌥. 。
           </p>
-          <template v-if="!windows">
-            <h3>走棋用时</h3>
-            <p>
-              拆棋持续分析。选择顶部计时器设置托管步时。到点后仍需引擎回招、复核与点击。闪电仅提前结束这一手，脑形图标切换后台思考。
-            </p>
-            <h3>连线与资料</h3>
-            <p>
-              原窗口下方为我方，翻转只改视图。实盘回看是副本。云库需主动查询或打开自动查询，结果仅供参考。公开谱隐藏姓名、私有暗吃与注解。
-            </p>
-          </template>
-          <b
-            >棋眸 QiMou {{ version }} ·
-            {{ windows ? 'Windows x64' : 'Apple Silicon' }}</b
-          >
+
+          <h3>走棋用时</h3>
+          <p>
+            拆棋持续分析。选择顶部计时器设置托管步时。到点后仍需引擎回招、复核与点击。闪电仅提前结束这一手，脑形图标切换后台思考。
+          </p>
+          <h3>连线与资料</h3>
+          <p>
+            原窗口下方为我方，翻转只改视图。实盘回看是副本。云库需主动查询或打开自动查询，结果仅供参考。公开谱隐藏姓名、私有暗吃与注解。
+          </p>
+
+          <b>棋眸 QiMou {{ version }} · {{ 'Apple Silicon' }}</b>
         </template>
         <template v-else-if="s.modal === 'prune'">
           <p>移除「{{ current.label }}」及其所有后续变化？此操作无法撤销。</p>

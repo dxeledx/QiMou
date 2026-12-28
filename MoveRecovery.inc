@@ -13,17 +13,36 @@
     }
     reply(@YES,nil);
 }
+// 从日常跟随中找第一条选中证据，不为一张未变化的画面反复发起复核。
+// 观察只绑定这一次已投递的手次；不授予落子许可，后续还要两帧、整盘和引擎共同确认。
+-(NSString*)selectedHandInFrame:(CGImageRef)image result:(NSDictionary*)frame time:(double)time {
+    QMMoveHand *h=currentHand;
+    if(!h||h->sourceOnly||h->consumed||h->selectionObserved||!h->baseline||
+       !h->pairedAt||time<h->pairedAt+.6||time-h->started>=10||CACurrentMediaTime()-time>.85||
+       ![self usesWindowEvents]||![postedFen isEqual:h->fen]||h->session!=sourceSession||
+       !armedKey||moveHeld||paused||suspended||inputInFlight)return nil;
+    const int from=MoveEvidence::squareIndex(h->move,h->flipped);
+    const bool lifted=MoveEvidence::lifted(frame[@"jj"][@"squares"],from)||MoveEvidence::lifted(frame[@"woodCheck"],from);
+    if(frame[@"error"]||[frame[@"covered"]boolValue])return nil;
+    // 初筛按落子前网格观察光圈，防止识别框自身漂移制造变化；复查再用两张独立新图拟合。
+    auto observed=MoveEvidence::capture(image,h->frame);
+    if(!observed)observed=MoveEvidence::capture(image,frame);
+    if(!MoveEvidence::selected(h->baseline,observed,from,lifted))return nil;
+    h->selectionObserved=YES;
+    return h->token;
+}
 -(BOOL)mayLand:(QMMoveHand*)h {
-    return h&&h==currentHand&&h->sourceOnly&&!h->consumed&&h->baseline&&
+    return h&&h==currentHand&&(h->sourceOnly||(h->selectionObserved&&[postedFen isEqual:h->fen]))&&
+           !h->consumed&&h->baseline&&
            h->session==sourceSession&&armedKey&&!moveHeld&&!paused&&!suspended&&stream&&latest&&
-           !inputInFlight&&!continueBusy&&(!matchAt||CACurrentMediaTime()-matchAt>=2.5)&&
+           !inputInFlight&&!seriesDelivering&&(!matchAt||CACurrentMediaTime()-matchAt>=2.5)&&
            engine.running&&[lastFen isEqual:h->fen]&&[lastBest isEqual:h->move]&&
            (!engineSession||([searchArm isEqual:armedKey]&&[searchTask isEqual:h->task]&&[searchRole isEqual:@"move"]))&&
            ![self inputUnavailable]&&CACurrentMediaTime()-h->started<12;
 }
 -(void)reviewHand:(NSDictionary*)a reply:(Reply)reply {
     QMMoveHand *h=currentHand;
-    if(![self ownsHand:h options:a]||!h->sourceOnly||h->consumed||h->checks>=5){
+    if(![self ownsHand:h options:a]||(!h->sourceOnly&&!h->selectionObserved)||h->consumed||h->checks>=5){
         reply(@{@"retired":@YES},nil);return;
     }
     NSString *access=[self inputError:inputRoute];
@@ -103,12 +122,13 @@
             h->permit=nil;h->votes=0;reply(@{@"landed":@NO},nil);return;
         }
     }
-    // 先消费，再投递。此处永远没有重发起点的路径，也不允许落点已发的手进入。
+    // 先消费凭据再投递。无论最初只发了起点，还是目标吞掉了第二个点，
+    // 都只允许在确认原子仍选中时补一次终点，不存在重发起点的路径。
     h->consumed=YES;h->permit=nil;
     const BOOL sent=[self sendBoardPoint:pair.destination bounds:h->bounds];
     releasedAfter=CACurrentMediaTime()+.09;
     if(sent){
-        h->sourceOnly=NO;postedFen=h->fen;
+        ++inputSequence;h->sourceOnly=NO;postedFen=h->fen;
     }
     h->seen.reset();h->baseline.reset();h->frame=nil;
     reply(@{@"landed":@(sent),@"retired":@YES},nil);

@@ -4,12 +4,15 @@ const { link } = inject('studio')
 const { ui: u, control: c, series } = link
 const r = series.state
 const access = computed(() => r.diagnostic)
+const routes = computed(() => new Set([u.route, u.roundRoute].filter(Boolean)))
 const ready = computed(() =>
-  u.route === 'adb'
-    ? !!u.device
-    : u.route === 'ax'
-      ? access.value?.accessibility
-      : access.value?.post,
+  [...routes.value].every((v) =>
+    v === 'adb'
+      ? !!u.device
+      : v === 'ax'
+        ? access.value?.accessibility
+        : access.value?.post,
+  ),
 )
 function details(e) {
   if (e.target.open) series.check()
@@ -39,7 +42,9 @@ function details(e) {
         }}</b>
       </div>
       <div class="field">
-        {{ u.route === 'window' ? '窗口事件' : '事件投递' }}
+        {{
+          routes.has('window') || routes.has('direct') ? '窗口事件' : '事件投递'
+        }}
         <b :class="access.post ? 'good' : 'danger'">{{
           access.post ? '允许发送点击' : '尚未允许'
         }}</b>
@@ -52,7 +57,7 @@ function details(e) {
         退出棋眸，重新打开并选回游戏窗口。游戏无需退出。
       </p>
       <p
-        v-else-if="!access.post || (u.route === 'ax' && !access.accessibility)"
+        v-else-if="!access.post || (routes.has('ax') && !access.accessibility)"
         class="smalltext"
       >
         若开关已开却未生效，请点「定位当前应用」。在系统「隐私与安全」的「设备控制和数据访问」或「辅助功能」中，用减号移除旧项，再用加号添加当前应用并重开。无需改动录屏。

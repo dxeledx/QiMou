@@ -1,7 +1,7 @@
 // 仅在开关开启期间注册独立的紧急停止热键。不监听普通按键。
 -(void)cancelMove:(NSString*)reason {
     BOOL wasArmed=armedKey!=nil;
-    moveHeld=NO;armedKey=nil;verifiedKey=nil;verifiedFrame=nil;postedFen=nil;
+    studioControl=NO;moveHeld=NO;armedKey=nil;verifiedKey=nil;verifiedFrame=nil;postedFen=nil;
     [self forgetHand];inputBlocker=nil;verifiedBoard.reset();
     ++inputEpoch;
     phoneSerial=nil;phoneFocus=nil;inputRoute=nil;
@@ -26,7 +26,7 @@
     if(![side isEqual:@"red"]&&![side isEqual:@"black"]){reply(nil,@"尚不能确定原窗口下方的颜色");return;}
     NSString *error=[self inputError:inputRoute];
     if(error){reply(nil,error);return;}
-    if([a[@"focus"]boolValue]&&![self usesWindowEvents])[self focusSource];
+    if([a[@"focus"]boolValue]&&needsForeground(inputRoute))[self focusSource];
     if(suspended||!latest||!engine.running||inputInFlight||CGRectIsEmpty(visibleBounds(mirrorID,mirrorPID))||
        [self inputUnavailable]){
         inputBlocker=@"window";
@@ -63,13 +63,17 @@
     return nil;
 }
 -(void)arm:(NSDictionary*)a reply:(Reply)reply {
+    // 工作台可以先取得选窗凭据、稍后再启动引擎。不能用引擎是否已经握手来区分经典版。
+    if(a[@"sourceSession"]&&[a[@"sourceSession"]unsignedIntegerValue]!=sourceSession){
+        reply(nil,@"连线窗口已经变化");return;
+    }
     [self cancelMove:nil];
     if(!stream||paused||!latest||!mirrorID||mirrorPID<=0||mirrorPID==getpid()||
        CGRectIsEmpty(visibleBounds(mirrorID,mirrorPID))){
         reply(nil,@"请选择一个可见的外部投屏窗口（需 macOS 15.2 或更新）");return;
     }
     NSString *route=a[@"method"]?:@"window";
-    if(![@[@"window",@"mouse",@"ax",@"adb"] containsObject:route]){reply(nil,@"不支持的控制方式");return;}
+    if(!validInputRoute(route)){reply(nil,@"不支持的控制方式");return;}
     if([route isEqual:@"adb"]){[self bindPhone:a reply:reply];return;}
     NSString *problem=[self inputError:route];
     if(problem){reply(nil,problem);return;}
@@ -79,11 +83,12 @@
     NSString *side=a[@"side"];
     if(![side isEqual:@"red"]&&![side isEqual:@"black"]){reply(nil,@"请先选我方颜色");return;}
     if(![self reservePanic]){reply(nil,@"紧急停止快捷键 ⌃⌥. 已被占用，请解除冲突");return;}
+    studioControl=a[@"sourceSession"]!=nil;
     inputRoute=a[@"method"]?:@"window";
     moveHeld=NO;armedKey=NSUUID.UUID.UUIDString;
     mySide=[side isEqual:@"red"]?@"w":@"b";
-    // 仅在开启时让已选窗口所在应用获得一次焦点；之后不抢回用户切走的焦点。
-    if(![self usesWindowEvents])[self focusSource];
+    // 定向和 USB 触控都不要求 Mac 投屏处于前台。
+    if(needsForeground(inputRoute))[self focusSource];
     reply(armedKey,nil);
 }
 -(BOOL)boundToEngine:(NSDictionary*)a {
@@ -118,8 +123,9 @@
     int token=version.load(),inputToken=inputEpoch.load();CGRect region=manual;NSInteger reader=skin;
     verifiedKey=nil;verifiedFrame=nil;verifiedBoard.reset();inputBlocker=nil;
     if([inputRoute isEqual:@"adb"]){[self checkPhone:a bounds:bounds reply:reply];return;}
-    // 只使用本次请求发出后、同一共享窗口返回的完整帧。超时和取消均不能回退到预览。
-    [self nextWindowFrame:^(CGImageRef img,double captured){
+    // 普通路径只使用请求之后的完整新帧。自发恢复只接受搜索完成之后由原共享流
+    // 采集的同一序号，且须重新执行严格推理，不能把预览、缓存或前端坐标当作证据。
+    WindowFrameReply check=^(CGImageRef img,double captured){
         if(inputToken!=self->inputEpoch.load()||token!=self->version.load() || ![self boundToEngine:a]){
             reply(@{@"retry":@YES,@"reason":@"正在等待棋盘稳定"},nil);return;
         }
@@ -151,7 +157,12 @@
                 });
             }
         });
-    }];
+    };
+    const NSUInteger sequence=[a[@"passiveSequence"]unsignedIntegerValue];
+    if(sequence&&sequence==captureSequence&&latest&&!suspended&&lastCapture>=earliestAction&&
+       CACurrentMediaTime()-lastCapture<.48&&engineSession&&[self usesWindowEvents]){
+        check(latest,lastCapture);
+    }else [self nextWindowFrame:check];
 }
 // 只读定位复用实际落子的取帧、整盘复核与坐标换算。此分支不激活游戏、发放点击凭据或投递事件。
 -(void)previewMove:(NSDictionary*)a reply:(Reply)reply {
@@ -218,7 +229,7 @@
 -(void)play:(NSDictionary*)a reply:(Reply)complete {
     // 一次走棋覆盖选子、落子和最后一次抬起。同一时间不允许续盘向窗口插入第三个点。
     if(inputInFlight){complete(@{@"defer":@"仍在完成上一手"},nil);return;}
-    if(continueKey&&(continueBusy||(matchAt&&CACurrentMediaTime()-matchAt<2.5))){
+    if(continueKey&&(seriesDelivering||(matchAt&&CACurrentMediaTime()-matchAt<2.5))){
         complete(@{@"defer":@"正在复核结算按钮"},nil);return;
     }
     NSString *request=NSUUID.UUID.UUIDString;
@@ -238,7 +249,7 @@
         reply(@{@"defer":@"等待棋盘坐标稳定"},nil);return;
     }
     if(adb){
-        verifiedKey=nil;verifiedFrame=nil;postedFen=lastFen;
+        ++inputSequence;verifiedKey=nil;verifiedFrame=nil;postedFen=lastFen;
         [self sendPhone:pair window:rect move:a reply:reply];return;
     }
     NSString *problem=[self inputError:inputRoute];
@@ -257,11 +268,12 @@
     BOOL ax=[inputRoute isEqual:@"ax"];
     CGFloat maximum=MIN(rect.size.width,rect.size.height)*.19;
     if(ax&&!canPressSquares(pair,mirrorPID,maximum)){
-        reply(nil,@"该游戏没有可按下的独立棋格，请选窗口定向方式");return;
+        reply(nil,@"该游戏没有可按下的独立棋格，请选择后台点击");return;
     }
     if(![self sendBoardPoint:pair.source bounds:rect]){
         reply(@{@"defer":@"未能发送选子点击"},nil);return;
     }
+    ++inputSequence;
     // 起点发出不等于整手完成。起点由独立凭据锁定，只有终点确实发出后才登记整手防重。
     QMMoveHand *hand=[QMMoveHand new];
     hand->token=NSUUID.UUID.UUIDString;
@@ -297,7 +309,12 @@
             }
         }
         if(![self sendBoardPoint:pair.destination bounds:rect]){partial(@"起点已发送，正在核对落点");return;}
-        hand->sourceOnly=NO;hand->consumed=YES;self->postedFen=hand->fen;hand->baseline.reset();hand->frame=nil;
+        hand->sourceOnly=NO;hand->pairedAt=CACurrentMediaTime();self->postedFen=hand->fen;
+        // 投递成功只能证明两个点都离开了本进程。定向模式保留短期视觉基线，若目标仅收到起点，
+        // 让普通跟随帧报告独立的选中信号；绝不因为等待超时而重复整手。
+        if(![self usesWindowEvents]||!self->engineSession){
+            hand->consumed=YES;hand->baseline.reset();hand->frame=nil;
+        }
         reply(@{@"phase":@"pair",@"hand":hand->token},nil);
     });
 }

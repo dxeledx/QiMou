@@ -4,11 +4,12 @@
 #include <memory>
 #include <cmath>
 
-// 只用于判断「确实漏发终点」这一手的起点是否仍被选中。
+// 已选中但未落下时，判断光圈是否只在本手的原始起点，供有限补点使用。
 // 一张旧帧、棋盘没动、单独的悬浮标记，都不能授权补发。
 namespace MoveEvidence {
 constexpr int Cell=20, W=Cell*9, H=Cell*10;
 struct Sample {
+    CGSize imageSize;
     CGRect grid; // 以原窗口宽高归一化的棋盘外框（含半格边缘）。
     std::array<uint8_t,W*H*4> data{};
 };
@@ -22,14 +23,15 @@ static Board capture(CGImageRef image, NSDictionary *frame) {
     // 木纹棋盘的外框是粗定位。缩放会让边界漂移近两成格距，导致别处字形也像在移动。
     // 指纹必须和逐格识别器使用同一个、由棋子中心拟合的网格。明棋与通用识别仍使用原网格。
     NSDictionary *wood=frame[@"jj"];
-    NSArray *fit=wood[@"fit"];
-    const bool aligned=fit.count==4&&([wood[@"solid"]integerValue]>=5||[wood[@"woodPreferred"]boolValue]);
+    NSArray *fit=frame[@"evidenceGrid"]?:wood[@"fit"];
+    const bool aligned=fit.count==4&&(frame[@"evidenceGrid"]||[wood[@"solid"]integerValue]>=5||[wood[@"woodPreferred"]boolValue]);
     NSArray *lattice=aligned?fit:grid;
     const double dx=[lattice[2]doubleValue]/(aligned?1:8),dy=[lattice[3]doubleValue]/(aligned?1:9);
     const double x=[lattice[0]doubleValue]+[src[0]doubleValue]-.5*dx;
     const double y=[lattice[1]doubleValue]+[src[1]doubleValue]-.5*dy;
     if(!(dx>=8&&dy>=8&&x>=-dx*.5&&y>=-dy*.5&&x+8.5*dx<=w&&y+9.5*dy<=h))return {};
     auto result=std::make_shared<Sample>();
+    result->imageSize=CGSizeMake(w,h);
     result->grid=CGRectMake(x/w,y/h,dx*9/w,dy*10/h);
     CGColorSpaceRef rgb=CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx=CGBitmapContextCreate(result->data.data(),W,H,8,W*4,rgb,
@@ -52,9 +54,13 @@ static int squareIndex(NSString *move,BOOL flipped,int offset=0) {
 static bool sameGrid(const Board& a,const Board& b){
     if(!a||!b)return false;
     CGRect r=a->grid,s=b->grid;
+    // 固定高度的标题栏会在缩放后改变棋盘上沿占整窗的比例。仅在图像尺寸确实
+    // 按相同比例改变时，允许上沿多出不到十分之一格。其余三边仍用原有阈值。
+    double sx=b->imageSize.width/a->imageSize.width,sy=b->imageSize.height/a->imageSize.height;
+    bool resized=fabs(sx-1)>.035&&fabs(sy-1)>.035&&fabs(sx-sy)<.03;
     return fabs(CGRectGetMinX(r)-CGRectGetMinX(s))<.012*r.size.width&&
            fabs(CGRectGetMaxX(r)-CGRectGetMaxX(s))<.012*r.size.width&&
-           fabs(CGRectGetMinY(r)-CGRectGetMinY(s))<.011*r.size.height&&
+           fabs(CGRectGetMinY(r)-CGRectGetMinY(s))<(resized?.020:.011)*r.size.height&&
            fabs(CGRectGetMaxY(r)-CGRectGetMaxY(s))<.011*r.size.height;
 }
 static bool lifted(NSArray *rows,int source) {
@@ -130,10 +136,10 @@ static bool changedUnderMove(const Board &before,const Board &now,int origin,int
 @interface QMMoveHand : NSObject {
 @public
     NSString *token,*move,*fen,*task,*permit;
-    BOOL flipped,sourceOnly,consumed,reviewing;
+    BOOL flipped,sourceOnly,consumed,reviewing,selectionObserved;
     NSUInteger session,sequence,votes;
     int epoch,checks;
-    double started,lastStamp,firstVote;
+    double started,lastStamp,firstVote,pairedAt;
     CGRect bounds;
     NSDictionary *frame;
     MoveEvidence::Board baseline,seen;

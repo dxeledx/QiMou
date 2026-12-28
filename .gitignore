@@ -38,5 +38,3 @@ samples/
 Autosave.json
 config.ini
 *.jb
-
-/windows/__pycache__/

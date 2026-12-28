@@ -349,7 +349,7 @@ onUnmounted(() => document.removeEventListener('pointerdown', outside))
       </div>
       <div class="bottom-controls live" v-else-if="u.mode">
         <span class="dot" :class="{ idle: u.phase !== 'locked' }"></span>
-        <b class="ellipsis" :title="u.detail || u.message">{{ u.message }}</b
+        <b class="ellipsis" :title="link.brief.value">{{ link.brief.value }}</b
         ><span class="spacer"></span>
         <button v-if="u.mode === 'live'" class="small" @click="link.pause">
           {{ u.paused ? '继续' : '暂停' }}

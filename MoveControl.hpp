@@ -61,30 +61,46 @@ static bool chessCoordinates(NSDictionary *frame,NSArray *fitted,NSString *uci,B
         && CGRectContainsPoint(CGRectInset(rect,2,2),out.destination);
 }
 
+static bool isWindowRoute(NSString *route){return [route isEqual:@"window"]||[route isEqual:@"direct"];}
+static bool needsForeground(NSString *route){return [route isEqual:@"mouse"]||[route isEqual:@"ax"];}
+static bool validInputRoute(NSString *route){return isWindowRoute(route)||needsForeground(route)||[route isEqual:@"adb"];}
+
 // 定向事件同时绑定窗口号和所属进程。屏幕坐标只参与换算，不移动指针，也不激活窗口。
 // NSEvent 转成 CGEvent 时会按主屏高度翻转 y。这里传入相对窗口左上角的逻辑点，
 // 保留窗口内坐标与窗口标识；再设置全局 location 会丢掉 AppKit 的局部命中信息。
-static bool postWindowClick(CGPoint p,CGWindowID window,pid_t owner,CGRect expected) {
+static bool postWindowClick(CGPoint p,CGWindowID window,pid_t owner,CGRect expected,bool background=true) {
     if(!window||owner<=0||owner==getpid()||!NSThread.isMainThread||
        !CGRectEqualToRect(visibleBounds(window,owner),expected)||
        !CGRectContainsPoint(CGRectInset(expected,1,1),p)||!CGPreflightPostEventAccess())return false;
     NSScreen *main=NSScreen.screens.firstObject;
     if(!main)return false;
     NSPoint local=NSMakePoint(p.x-expected.origin.x,NSMaxY(main.frame)-(p.y-expected.origin.y));
+    // AppKit 和 WKWebView 可能丢弃非活动窗口的普通首击。只在该窗口的事件对上标记
+    // Command 点击，允许后台窗口处理它；不合成按键，不改全局键盘、光标或前台应用。
+    // 前台无遮挡时保持普通点击；把 Command 点击另作他用的客户端可选纯定向。
+    bool inactive=NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=owner ||
+        !insideSelectedWindow(p,window);
+    NSEventModifierFlags modifiers=background&&inactive?NSEventModifierFlagCommand:0;
+    // 一次按下和松开共用私有事件源，不占用用户鼠标的按键状态，也不设置本机输入抑制期。
+    CGEventSourceRef isolated=CGEventSourceCreate(kCGEventSourceStatePrivate);
+    if(!isolated)return false;
+    CGEventSourceSetLocalEventsSuppressionInterval(isolated,0);
     const double start=NSProcessInfo.processInfo.systemUptime;
     auto make=[&](bool down)->CGEventRef {
         NSEvent *event=[NSEvent mouseEventWithType:down?NSEventTypeLeftMouseDown:NSEventTypeLeftMouseUp
-            location:local modifierFlags:0 timestamp:start+(down?0:.042)
+            location:local modifierFlags:modifiers timestamp:start+(down?0:.042)
             windowNumber:window context:nil eventNumber:0 clickCount:1 pressure:down?1:0];
         if(!event.CGEvent || event.windowNumber!=window)return nullptr;
         CGEventRef copy=CGEventCreateCopy(event.CGEvent);
         if(copy){
-            CGEventSetFlags(copy,0);
+            CGEventSetSource(copy,isolated);
+            CGEventSetFlags(copy,modifiers?kCGEventFlagMaskCommand:0);
             CGEventSetIntegerValueField(copy,kCGMouseEventClickState,1);
         }
         return copy;
     };
     CGEventRef down=make(true),up=make(false);
+    CFRelease(isolated);
     if(!down||!up){if(down)CFRelease(down);if(up)CFRelease(up);return false;}
     CGEventPostToPid(owner,down);
     CFRelease(down);

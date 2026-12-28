@@ -64,7 +64,8 @@
     return YES;
 }
 -(BOOL)validSearchForPlay:(NSDictionary*)a {
-    if(!engineSession)return YES; // 经典版仍有独立的引擎与落子校验。
+    // 工作台即便已经允许走棋，也必须等本局引擎带回同一任务的终值。经典版使用自己的校验。
+    if(!engineSession)return !studioControl;
     return [searchRole isEqual:@"move"]&&[a[@"task"]isEqual:searchTask]&&
         [searchArm isEqual:armedKey]&&CACurrentMediaTime()>=earliestAction;
 }

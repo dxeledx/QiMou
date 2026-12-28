@@ -104,7 +104,7 @@ function select(ev) {
       class="smalltext muted"
       v-if="c.armed.value && prefs.background && prefs.analyzeOpponent"
     >
-      有可验证预测时，优先计算我方回复。
+      优先计算我方下一步。
     </p>
     <p class="smalltext muted" v-if="s.lowPowerHold">
       系统负载偏高，已暂停后台思考。

@@ -22,17 +22,18 @@
 }
 // 只有兼容鼠标和控件按下依赖前台。窗口定向事件由系统按选定的进程与窗口号分派。
 -(BOOL)usesWindowEvents {
-    return [inputRoute isEqual:@"window"];
+    return isWindowRoute(inputRoute);
 }
 -(BOOL)inputUnavailable {
-    return ![self usesWindowEvents]&&NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=mirrorPID;
+    return needsForeground(inputRoute)&&NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=mirrorPID;
 }
 -(BOOL)sendBoardPoint:(CGPoint)pt bounds:(CGRect)rect {
-    if([self usesWindowEvents])return postWindowClick(pt,mirrorID,mirrorPID,rect);
+    if([self usesWindowEvents])return postWindowClick(pt,mirrorID,mirrorPID,rect,[inputRoute isEqual:@"window"]);
     if([inputRoute isEqual:@"ax"])return pressSquare(pt,mirrorPID,MIN(rect.size.width,rect.size.height)*.19);
     return [inputRoute isEqual:@"mouse"]&&postClick(pt);
 }
 -(NSString *)inputError:(NSString *)route {
+    if(!validInputRoute(route))return @"请选择点击方式";
     if([route isEqual:@"adb"])return nil;
     if([route isEqual:@"ax"]){
         if(!AXIsProcessTrusted())return @"此版本尚未获得辅助功能授权，请点「权限检测」";
@@ -40,6 +41,52 @@
         return AXIsProcessTrusted()?@"辅助功能已开，当前进程尚未取得事件投递权限。请按 ⌘Q 退出棋眸并重新打开":@"辅助功能授权尚未对当前程序生效，请点「权限检测」";
     }
     return nil;
+}
+// 热切换只改对应授权的输入方式。复核凭据与旧路径绑定，不得把旧坐标交给新设备。
+// 正在投递的一对事件不能拆开；续盘已完成的步骤、局数、走棋开关和本手计时不受影响。
+-(void)changeInput:(NSDictionary*)a reply:(Reply)reply {
+    NSString *route=a[@"method"],*channel=a[@"channel"],*key=a[@"key"];
+    BOOL rounds=[channel isEqual:@"series"];
+    if(!rounds&&![channel isEqual:@"move"]){reply(nil,@"未知操作");return;}
+    NSString *error=[self inputError:route];
+    if(error){reply(nil,error);return;}
+    const NSUInteger session=sourceSession;
+    NSString *device=[route isEqual:@"adb"]?a[@"serial"]:nil;
+    if([route isEqual:@"adb"]&&(!AndroidInput::validID(device)||![permittedDevices containsObject:device])){
+        reply(nil,@"请先选择已授权的安卓设备");return;
+    }
+    void (^apply)(NSString*)=^(NSString *focus){
+        if(!self->stream||session!=self->sourceSession||self->paused||
+           ![(rounds?self->continueKey:self->armedKey) isEqual:key]){
+            reply(nil,@"当前操作已结束");return;
+        }
+        if(device&&!focus){reply(nil,@"无法确认手机前台窗口，已保留原方式");return;}
+        if(rounds){
+            if(self->continueBusy){reply(@{@"busy":@YES},nil);return;}
+            ++self->seriesEpoch;
+            self->seriesDevice=device;self->seriesFocus=focus;self->seriesRoute=route;
+            self->matchAt=0;self->matchSequence=self->lastProbeSequence=0;
+        }else{
+            if(self->inputInFlight||(self->currentHand&&self->currentHand->reviewing)){
+                reply(@{@"busy":@YES},nil);return;
+            }
+            ++self->inputEpoch;
+            self->verifiedKey=nil;self->verifiedFrame=nil;self->verifiedBoard.reset();
+            self->inputBlocker=nil;
+            // 切换只影响下一次完整落子。旧手仍由回读释放，不向不同路径补点。
+            if(self->currentHand){self->currentHand->consumed=YES;self->currentHand->permit=nil;}
+            self->phoneSerial=device;self->phoneFocus=focus;self->inputRoute=route;
+        }
+        if(needsForeground(route))[self focusSource];
+        reply(@{@"ready":@YES},nil);
+    };
+    if(!device){apply(nil);return;}
+    dispatch_async(inputQueue,^{
+        @autoreleasepool{
+            NSString *focus=AndroidInput::focus(device);
+            asyncMain(^{apply(focus);});
+        }
+    });
 }
 -(void)bindPhone:(NSDictionary *)args reply:(Reply)reply {
     NSString *device=args[@"serial"];
@@ -122,7 +169,6 @@
                     [self->armedKey isEqual:args[@"key"]]&&[self->lastFen isEqual:args[@"fen"]]&&
                     [self->lastBest isEqual:args[@"move"]]&&self->stream&&!self->paused&&self->engine.running&&
                     CGRectEqualToRect(rect,visibleBounds(self->mirrorID,self->mirrorPID))&&
-                    self->mirrorPID==NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier&&
                     CACurrentMediaTime()-stamp<(i?3.5:2.6);
             });
             if(!safe||guard!=self->inputEpoch.load()||!AndroidInput::tap(device,i?pair.destination:pair.source)){

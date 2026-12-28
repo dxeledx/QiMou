@@ -28,6 +28,7 @@ function fixture(
     paused: false,
     label: '',
     route: 'mouse',
+    roundRoute: 'window',
     session: 1,
     currentProfile: '',
   })
@@ -38,7 +39,13 @@ function fixture(
         holds.push(args)
       },
       posting: () => posting,
-      off() {},
+      off() {
+        this.armed.value = false
+      },
+      async changeInput(method, serial) {
+        calls.push({ op: 'changeMove', params: { method, serial } })
+        return { ready: true }
+      },
     }
   let posting = false,
     series,
@@ -67,6 +74,7 @@ function fixture(
         },
         native: async (op, params) => {
           calls.push({ op, params })
+          if (op === 'changeInput') return { ready: true }
           if (op === 'seriesArm') return 'round-a'
           if (op === 'seriesCheck') return check(params)
           if (op === 'seriesNext') return 'round-b'
@@ -174,16 +182,62 @@ test('收到急停后，晚到的续盘回调不能冻结走棋或重启开关',
   assert(!f.series.state.armed && !f.series.state.triggered)
 })
 
-for (const route of ['window', 'mouse', 'ax', 'adb']) {
-  test('续盘按授权路径投递 · ' + route, async (t) => {
+const methods = ['window', 'direct', 'mouse', 'ax', 'adb']
+for (const move of methods) {
+  test('走棋方式与五种续盘方式独立 · ' + move, async (t) => {
     const f = fixture(t)
-    f.ui.route = route
+    f.ui.route = move
+    f.ui.device = 'target-1'
     await nextTick()
-    f.series.state.phoneRounds = false
-    await f.series.toggle()
-    const request = f.calls.find((a) => a.op === 'seriesArm')
-    assert(request)
-    assert.equal(request.params.method, route === 'mouse' ? 'mouse' : 'window')
-    assert(f.series.state.armed)
+    for (const route of methods) {
+      await f.series.chooseInput('series', route)
+      await f.series.toggle()
+      const request = f.calls.filter((a) => a.op === 'seriesArm').at(-1)
+      assert.equal(request.params.method, route)
+      assert.equal(request.params.serial, route === 'adb' ? 'target-1' : '')
+      assert.equal(f.ui.route, move)
+      assert(f.series.state.armed && f.control.armed.value)
+      await f.series.toggle()
+      assert(f.control.armed.value)
+    }
   })
 }
+test('运行中改方式不重置目标或局数，也不重新授权另一个开关', async (t) => {
+  const f = fixture(t)
+  await f.series.toggle()
+  f.series.state.completed = 2
+  f.series.state.clicked = [1]
+  await f.series.chooseInput('move', 'direct')
+  await f.series.chooseInput('series', 'ax')
+  assert.equal(f.ui.roundRoute, 'ax')
+  assert.equal(f.ui.route, 'direct')
+  assert(f.control.armed.value && f.series.state.armed)
+  assert.deepEqual([...f.series.state.clicked], [1])
+  assert.equal(f.series.state.completed, 2)
+  assert.equal(f.calls.filter((c) => c.op === 'seriesArm').length, 1)
+  assert.equal(f.calls.filter((c) => c.op === 'seriesStop').length, 0)
+  assert.deepEqual(f.calls.find((c) => c.op === 'changeInput').params, {
+    channel: 'series',
+    method: 'ax',
+    serial: '',
+    key: 'round-a',
+  })
+})
+test('续盘按钮候选不会因后续一直返回忙而永久占用走棋', async (t) => {
+  let count = 0
+  const f = fixture(t, {
+    check: async () =>
+      ++count === 1 ? { state: 'confirming', button: 1 } : { state: 'idle' },
+  })
+  const before = performance.now()
+  await f.series.toggle()
+  await f.series.poll()
+  assert(f.series.state.checkingButton)
+  t.mock.method(performance, 'now', () => before + 3600)
+  await f.series.poll()
+  assert(
+    !f.series.state.checkingButton &&
+      f.series.state.armed &&
+      f.control.armed.value,
+  )
+})

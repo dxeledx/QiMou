@@ -1,5 +1,5 @@
 import { reactive, computed, onMounted, onUnmounted, watch } from 'vue'
-import { native, windows } from '../native'
+import { native } from '../native'
 import { createEngine } from './engine.js'
 import { models, modelKey } from './models.js'
 import { initial, toFen, notation } from './position.js'
@@ -75,7 +75,6 @@ export function useLab({
   )
   const canCompare = computed(
     () =>
-      !windows &&
       !busy.value &&
       !lab.running &&
       !result.value &&
@@ -116,7 +115,7 @@ export function useLab({
     })
   }
   function open() {
-    if (windows || busy.value || link.ui.mode)
+    if (busy.value || link.ui.mode)
       return notify('请先结束当前对局、编辑或窗口跟随，再开始本地引擎赛')
     stopCompare()
     lab.form = {
@@ -305,9 +304,7 @@ export function useLab({
     },
   )
   onMounted(() => {
-    if (!windows)
-      window.onLabPacket = ({ lane, packet }) =>
-        seats[lane - 1]?.receive(packet)
+    window.onLabPacket = ({ lane, packet }) => seats[lane - 1]?.receive(packet)
   })
   onUnmounted(() => {
     release()

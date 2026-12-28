@@ -8,16 +8,16 @@
       ><small v-else>本机处理</small>
     </div>
     <div class="v-actions">
-      <button class="primary" @click="action('pick')" :title="windows ? 'Ctrl+L' : '⌘L'">
+      <button class="primary" @click="action('pick')" :title="'⌘L'">
         <v-icon size="16">mdi-monitor</v-icon>
         {{ mode === 'live' ? '换窗口' : '选择窗口' }}
       </button>
       <button v-if="mode === 'live'" @click="togglePause">
         {{ paused ? '继续跟随' : '暂停' }}
       </button>
-      <button v-else @click="action('photo')" :title="windows ? 'Ctrl+O' : '⌘O'">打开图片</button>
+      <button v-else @click="action('photo')" :title="'⌘O'">打开图片</button>
       <button v-if="mode" @click="action('end')">停止</button>
-      <button v-else @click="action('clip')" :title="windows ? 'Ctrl+I' : '⌘I'">粘贴图片</button>
+      <button v-else @click="action('clip')" :title="'⌘I'">粘贴图片</button>
     </div>
     <div class="v-message" :class="{ notice: warn }">
       {{ message || '选择游戏或手机投屏窗口，自动跟随局面' }}
@@ -115,28 +115,15 @@
         <button v-if="needsPermission" @click="action('privacy')">
           打开系统设置
         </button>
-        <button v-if="!windows && waitingForChange" @click="retryNow">
+        <button v-if="waitingForChange" @click="retryNow">
           重新核对
         </button>
       </div>
       <div class="panic" v-if="armed">
-        全局急停 <kbd>{{ windows ? 'Ctrl' : '⌃' }}</kbd> <kbd>{{ windows ? 'Alt' : '⌥' }}</kbd> <kbd>.</kbd>　{{ windows ? '请保持投屏在前台' : '窗口定向 · 不移动鼠标' }}
+        全局急停 <kbd>{{ '⌃' }}</kbd> <kbd>{{ '⌥' }}</kbd> <kbd>.</kbd>　{{ '窗口定向 · 不移动鼠标' }}
       </div>
     </div>
   </section>
-  <v-dialog v-model="picking" max-width="540" scrollable>
-    <v-card>
-      <v-card-title>选择要跟随的窗口</v-card-title>
-      <v-card-text>
-        <p v-if="!targets.length">请先打开并还原游戏或投屏窗口。</p>
-        <v-list v-else>
-          <v-list-item v-for="item in targets" :key="item.id" :title="item.title"
-            prepend-icon="mdi-monitor" @click="selectTarget(item.id)" />
-        </v-list>
-      </v-card-text>
-      <v-card-actions><v-btn @click="picking = false">取消</v-btn></v-card-actions>
-    </v-card>
-  </v-dialog>
   <v-dialog :model-value="!!preview" persistent max-width="920">
     <v-card class="pa-4">
       <strong class="mb-2">从棋盘最左上角的交点拖到最右下角的交点</strong>
@@ -174,7 +161,7 @@ import {
   onUnmounted,
   watch,
 } from 'vue'
-import { native, windows } from '../native'
+import { native } from '../native'
 import { useWindowPlay } from '../useWindowPlay.js'
 import { useConfigManager } from '../composables/useConfigManager'
 import { decode, fen, transition, twoPlies, localRepair, matchesSelection, beforeSelection, observeReveal } from '../vision.js'
@@ -231,8 +218,8 @@ const {
   retryNow,
 } = useWindowPlay({
   native,
-  route: () => windows ? 'mouse' : 'window',
-  macRecovery: !windows,
+  route: () => 'window',
+  boundedRecovery: true,
   allowLanding: () => !pending && !rejecting && !preview.value && !paused.value,
   game,
   engine,
@@ -257,32 +244,8 @@ function note(msg, bad = false) {
     off('画面或局面不确定，已关闭自动走棋')
   canAccept.value = !rejecting && (!!pending || !!state.value?.uncertain)
 }
-const picking = ref(false)
-const targets = ref([])
-async function selectTarget(id) {
-  picking.value = false
-  try {
-    await native('follow', { id })
-  } catch (e) {
-    note(String(e), true)
-  }
-}
-function shortcut(e) {
-  if (!e.ctrlKey || e.altKey || e.shiftKey || e.repeat || preview.value || picking.value) return
-  const cmd = { l: 'pick', o: 'photo', i: 'clip', '.': 'end' }[e.key.toLowerCase()]
-  if (cmd) {
-    e.preventDefault()
-    action(cmd)
-  }
-}
 async function action(cmd) {
   try {
-    if (windows && cmd === 'pick') {
-      off()
-      targets.value = await native('pick')
-      picking.value = true
-      return
-    }
     await native(cmd)
   } catch (e) {
     note(String(e), true)
@@ -677,7 +640,7 @@ function update(frame) {
       describe()
       if (!warn.value) analyse()
     }
-    if (!windows && !frame.cached && !warn.value) wake('frame')
+    if (!frame.cached && !warn.value) wake('frame')
     return
   }
   commit(p)
@@ -833,7 +796,6 @@ watch(
   },
 )
 onMounted(() => {
-  if (windows) window.addEventListener('keydown', shortcut)
   host.onSampleStatus = (s) => {
     samples.value = s
   }
@@ -844,7 +806,6 @@ onMounted(() => {
 onUnmounted(() => {
   cancelWait()
   if (mode.value) native('end')
-  window.removeEventListener('keydown', shortcut)
   delete host.onSampleStatus
   delete host.onScanBoxes
   delete host.onScanStatus

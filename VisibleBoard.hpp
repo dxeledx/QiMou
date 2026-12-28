@@ -70,6 +70,10 @@ static NSDictionary *readVisibleBoard(Detector &det,CGImageRef img,CGRect board,
             badPose+=poseDelta>.207;badFit+=fitDelta>.195;
             anchors++;
         }
+        // 缩放后标题栏高度不同比例变化，外框定位也会有轻微漂移。指纹比较使用同一组
+        // 棋子中心拟合出的格距；真正的点击仍须满足下方更严格的位置校准条件。
+        if(anchors>=10&&badFit==0&&[out[@"woodCheck"] count]==90)
+            out[@"evidenceGrid"]=@[@(fit.x),@(fit.y),@(fit.dx),@(fit.dy)];
         // 仅当大量棋子共同支持另一个网格且所有实体都在交点附近，才替换四角模型的系统偏移。
         // 单个浮子不会使整盘网格跟着它走，任何无法对齐的实体仍然阻止自动操作。
         if(anchors>=10 && badFit==0 && errorFit<errorPose*.8){

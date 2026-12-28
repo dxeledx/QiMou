@@ -19,7 +19,6 @@ const tabs = [
   ['moves', '着法'],
   ['lines', '候选'],
   ['book', '棋库'],
-  ['events', '回执'],
 ]
 const history = computed(() =>
   line.value.slice(1).map((id, i) => ({ id, i, ...s.doc.nodes[id] })),
@@ -31,7 +30,6 @@ const rows = computed(() =>
       : e.live
     : [],
 )
-const events = computed(() => api.journal.rows.slice(0, 16))
 </script>
 <template>
   <section class="studio-side docked">
@@ -108,23 +106,6 @@ const events = computed(() => api.journal.rows.slice(0, 16))
               ? '预计 ' + s.ponder.label + '，后台回复独立计算'
               : '尚无当前局面的分析结果'
           }}
-        </div>
-      </template>
-      <template v-if="d.lower === 'events'">
-        <div class="row spread mini-head">
-          <b>{{ d.signal }}</b
-          ><button class="quiet" @click="openDialog('log')">诊断记录</button>
-        </div>
-        <div v-if="!events.length" class="mini-empty">
-          当前还没有搜索或输入记录
-        </div>
-        <div class="row mini-item" v-for="(r, i) in events" :key="i">
-          <span class="muted mono">{{ (r.ms / 1000).toFixed(2) }} s</span
-          ><b>{{ r.event }}</b
-          ><span class="spacer"></span
-          ><span v-if="r.duration || r.elapsed"
-            >{{ r.duration || r.elapsed }} ms</span
-          >
         </div>
       </template>
     </div>

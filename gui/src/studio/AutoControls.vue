@@ -1,153 +1,225 @@
 <script setup>
-import { inject } from 'vue'
-import ControlStatus from './ControlStatus.vue'
+import { computed, inject } from 'vue'
+import { team } from './position.js'
 const { link } = inject('studio')
 const { ui: u, control: c, series } = link
 const r = series.state
-function changeRounds(event) {
-  // 未设置目标、取消选点或系统拒绝时都不能留下一个外观已开启的开关。
-  event.currentTarget.checked = r.armed
-  series.toggle()
+const methods = [
+  [
+    'window',
+    '后台点击',
+    '向原窗口发送点击。后台时仅给这次窗口事件带上 ⌘ 标记，不按下键盘上的按键。',
+  ],
+  ['direct', '窗口直送', '不带修饰键，适合自行接受后台点击的客户端。'],
+  ['mouse', '前台鼠标', '使用系统鼠标，目标窗口须在前台且无遮挡。'],
+  ['ax', '系统控件', '在前台按下可访问的棋格或按钮，不适用于整块画布。'],
+  [
+    'adb',
+    '安卓触控',
+    '直接触控已授权手机。游戏应保持在手机前台，Mac 可以继续做其他事。',
+  ],
+]
+const channels = [
+  { key: 'move', title: '自动走棋', field: 'route' },
+  { key: 'series', title: '自动续盘', field: 'roundRoute' },
+]
+const phone = computed(
+  () => u.route === 'adb' || u.roundRoute === 'adb' || r.chooseDevice,
+)
+const front = computed(
+  () =>
+    (c.armed.value && ['mouse', 'ax'].includes(u.route)) ||
+    (r.armed && ['mouse', 'ax'].includes(u.roundRoute)),
+)
+function toggle(channel, event) {
+  // 原生授权可能被拒绝。开关只显示宿主已经确认的状态。
+  const move = channel.key === 'move'
+  event.currentTarget.checked = move ? c.armed.value : r.armed
+  if (move) series.manualPlay()
+  else series.toggle()
 }
-function changePhone(e) {
-  c.off()
-  u.device = e.target.value
+function change(channel, event) {
+  const method = event.target.value
+  event.target.value = u[channel.field]
+  series.chooseInput(channel.key, method)
+}
+function description(method) {
+  return methods.find(([key]) => key === method)?.[2]
 }
 </script>
 <template>
-  <section class="automation group">
-    <div class="row spread">
-      <label class="switch" title="持续核对已录制的续盘按钮">
-        <input
-          type="checkbox"
-          :checked="r.armed"
-          :disabled="u.paused || r.arming"
-          @change="changeRounds"
-        /><span></span>自动续盘
-      </label>
-      <span class="muted smalltext"
-        >{{ r.plan?.steps?.length || 0 }} 个目标{{
-          r.plan && !r.plan.limit ? ' · 持续' : ''
-        }}</span
-      >
-      <button class="small" :disabled="u.paused" @click="series.setup">
-        <i class="mdi mdi-camera-outline" aria-hidden="true"></i>截图选点
-      </button>
-    </div>
-    <p
-      class="smalltext"
-      :class="r.armed ? 'good' : 'muted'"
-      v-if="r.reason || !r.plan"
-    >
-      {{ r.reason || '在结算页截取按钮，保存后手动开启。' }}
-    </p>
-    <div class="row targets" v-if="r.plan && r.armed">
-      <span
-        v-for="(step, i) in r.plan.steps"
-        :key="i"
-        :class="{ seen: r.clicked.includes(i + 1) }"
-        :title="step.name"
-        >{{ i + 1 }}</span
-      >
-      <span class="spacer"></span
-      ><span>{{
-        r.plan.limit
-          ? r.completed + ' / ' + r.plan.limit + ' 局'
-          : '已续 ' + r.completed + ' 局 · 持续'
-      }}</span>
-    </div>
-    <div class="field control-route">
-      <span>走棋方式</span>
-      <select
-        v-model="u.route"
-        :disabled="c.armed.value || c.arming.value || r.armed || r.arming"
-      >
-        <option value="window">窗口定向 · 不移动鼠标</option>
-        <option value="mouse">前台鼠标 · 兼容模式</option>
-        <option value="ax">系统控件按下</option>
-        <option value="adb">安卓 ADB 触控</option>
-      </select>
-    </div>
-    <p v-if="u.route === 'window'" class="smalltext muted">
-      走棋和续盘只向所选窗口投递，不移动指针。请勿最小化。若客户端不接收定向事件，可关闭两个开关后选择前台鼠标。
-    </p>
-    <p v-else-if="u.route === 'mouse'" class="smalltext muted">
-      使用系统鼠标走棋和续盘，请保持棋盘在前台、无遮挡，走棋时松开鼠标和组合键。
-    </p>
-    <template v-if="u.route === 'adb'">
-      <p class="muted smalltext">
-        仅用于同一台已授权的安卓手机投屏。开启后，落子前会读取手机屏幕校对，随后直接触控手机，不模拟
-        Mac 鼠标。请先让游戏保持在手机前台。
-      </p>
-      <div class="row">
-        <button
-          class="small"
-          :disabled="
-            r.checking || c.armed.value || r.armed || r.arming || c.arming.value
-          "
-          @click="series.phoneList"
-        >
-          {{ r.checking ? '检测中…' : '检测设备' }}
-        </button>
+  <section class="group automation">
+    <div v-for="channel in channels" :key="channel.key" class="operation">
+      <div class="operation-main">
+        <label class="switch">
+          <input
+            type="checkbox"
+            :aria-label="channel.title"
+            :checked="channel.key === 'move' ? c.armed.value : r.armed"
+            :disabled="
+              channel.key === 'move'
+                ? c.arming.value ||
+                  (!c.armed.value &&
+                    (!link.actionable.value || r.changing === channel.key))
+                : r.arming ||
+                  (!r.armed && (u.paused || r.changing === channel.key))
+            "
+            @change="toggle(channel, $event)"
+          /><span></span
+          >{{
+            channel.key === 'move' && c.once.value ? '仅本手' : channel.title
+          }}
+        </label>
         <select
-          :value="u.device"
-          :disabled="c.armed.value || c.arming.value || r.armed || r.arming"
-          @change="changePhone"
-          class="grow"
+          :value="u[channel.field]"
+          :aria-label="channel.title + '点击方式'"
+          :title="description(u[channel.field])"
+          :disabled="
+            !!r.changing ||
+            (channel.key === 'move'
+              ? c.arming.value || c.sending.value
+              : r.arming || r.settling)
+          "
+          @change="change(channel, $event)"
         >
-          <option value="">选择安卓设备</option>
           <option
-            v-for="device in r.phoneChoices"
-            :key="device.serial"
-            :value="device.serial"
+            v-for="[key, name, help] in methods"
+            :key="key"
+            :value="key"
+            :title="help"
           >
-            {{ device.model }} · {{ device.serial.slice(-6) }}
+            {{ name }}
           </option>
         </select>
       </div>
-      <label class="field"
-        >续盘也用安卓触控<input
-          type="checkbox"
-          v-model="r.phoneRounds"
-          :disabled="r.armed || r.arming || !u.device"
-      /></label>
-      <p class="smalltext muted">
-        {{
-          r.phoneRounds
-            ? '手机和投屏均识别到按钮才会触控。不向 Mac 发点击。'
-            : '续盘使用窗口定向，不移动 Mac 鼠标。'
-        }}
-      </p>
-    </template>
-    <p class="muted smalltext" v-else-if="u.route === 'ax'">
-      仅在应用将每个交点公开为可按下的辅助功能控件时可用。续盘使用窗口定向。
-    </p>
-    <ControlStatus />
-    <p v-if="c.armed.value || r.armed" class="smalltext">
-      紧急停止 <kbd>⌃⌥.</kbd> · 同时停止走棋和续盘
-    </p>
+      <div v-if="channel.key === 'move'" class="operation-info" role="status">
+        <b v-if="c.side.value" :class="{ red: c.side.value === 'red' }"
+          >我执{{ team(c.side.value) }}</b
+        >
+        <span
+          :class="{
+            danger: c.needsPermission.value,
+            good: c.armed.value && !c.waitingForChange.value,
+          }"
+        >
+          {{ c.shortHint.value }}
+        </span>
+      </div>
+      <div v-else class="operation-info">
+        <span :class="{ good: r.armed }">
+          {{
+            r.armed
+              ? r.triggered
+                ? '等待新局'
+                : !r.completed
+                  ? '等待结算'
+                  : '已续 ' +
+                    r.completed +
+                    (r.plan?.limit ? ' / ' + r.plan.limit : '') +
+                    ' 局'
+              : r.reason ||
+                (r.plan?.steps?.length
+                  ? r.plan.steps.length + ' 个目标'
+                  : '尚未设定目标')
+          }}
+        </span>
+        <button
+          class="textlink"
+          :disabled="u.paused || r.armed || r.arming"
+          @click="series.setup"
+        >
+          <i class="mdi mdi-camera-outline" aria-hidden="true"></i> 截图选点
+        </button>
+      </div>
+    </div>
+    <div v-if="phone" class="row phone-row">
+      <select
+        v-model="u.device"
+        aria-label="安卓设备"
+        class="grow"
+        :disabled="series.deviceBusy() || r.checking"
+      >
+        <option value="">选择安卓设备</option>
+        <option
+          v-for="device in r.phoneChoices"
+          :key="device.serial"
+          :value="device.serial"
+        >
+          {{ device.model }} · {{ device.serial.slice(-6) }}
+        </option>
+      </select>
+      <button
+        class="small"
+        :disabled="r.checking || series.deviceBusy()"
+        @click="series.phoneList"
+      >
+        {{ r.checking ? '检测中…' : '检测设备' }}
+      </button>
+    </div>
+    <div v-if="front" class="operation-info">
+      <span>前台方式需要目标窗口可见</span>
+      <button class="textlink" @click="link.returnToSource">置前</button>
+    </div>
+    <div
+      v-else-if="
+        !c.armed.value &&
+        !r.armed &&
+        u.route === 'window' &&
+        u.roundRoute === 'window'
+      "
+      class="muted smalltext"
+    >
+      后台点击不移动鼠标，请保持目标窗口打开。
+    </div>
   </section>
 </template>
 <style scoped>
 .automation {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
-.automation.group > .row,
-.automation.group > p {
-  margin-top: 0;
-}
-.targets span:not(.spacer, :last-child) {
+.operation {
+  min-width: 0;
   display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--bg);
+  gap: 7px;
 }
-.targets .seen {
-  color: var(--accent);
-  font-weight: bold;
-  border: 1px solid var(--accent);
+.operation + .operation {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.operation-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.operation-main label {
+  white-space: nowrap;
+  font-weight: 600;
+}
+.operation-main select {
+  min-width: 0;
+  width: 100%;
+  max-width: 165px;
+  justify-self: end;
+  font-size: 13px;
+}
+.operation-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.operation-info b {
+  white-space: nowrap;
+}
+.operation-info button {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.phone-row select {
+  min-width: 0;
 }
 </style>

@@ -1,7 +1,7 @@
 -(void)stopNext:(NSString*)reason {
     ++seriesEpoch;seriesDevice=nil;seriesFocus=nil;seriesRoute=nil;
     BOOL active=continueKey!=nil;
-    completedButtons=nil;continueKey=nil;continueSteps=nil;continueBusy=NO;
+    completedButtons=nil;continueKey=nil;continueSteps=nil;continueBusy=seriesDelivering=NO;
     lastProbeSequence=matchSequence=0;
     continueIndex=0;matchAt=0;nextCheck=0;awaitingGame=NO;activatedAt=0;
     if(active&&reason.length)[self emit:@"onSeriesOff" value:reason];
@@ -25,9 +25,8 @@
             if(found.found&&token==self->seriesEpoch.load()&&[AndroidInput::focus(serial) isEqual:focus]){
                 dispatch_sync(dispatch_get_main_queue(),^{
                     ok=token==self->seriesEpoch.load()&&self->continueKey&&self->stream&&!self->paused&&!self->suspended&&
-                        self->mirrorPID==NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier&&
-                        CGRectEqualToRect(rect,visibleBounds(self->mirrorID,self->mirrorPID))&&insideSelectedWindow(point,self->mirrorID)&&
-                        !NSEvent.pressedMouseButtons&&!(NSEvent.modifierFlags&(NSEventModifierFlagControl|NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagShift))&&
+                        // 操作发生在绑定的手机上。Mac 上正在编辑、选择文本或按住鼠标均不影响手机。
+                        CGRectEqualToRect(rect,visibleBounds(self->mirrorID,self->mirrorPID))&&
                         CACurrentMediaTime()-started<2.4&&ContinueControl::stillMatches(button,self->latest,hit);
                 });
             }
@@ -38,7 +37,9 @@
 }
 -(void)nextCommand:(NSString*)op options:(NSDictionary*)a reply:(Reply)reply {
     if([op isEqual:@"seriesStop"]){
-        [self stopNext:nil];reply(@YES,nil);return;
+        // 旧授权迟到的撤销操作不能关闭重连后新开的续盘。
+        if(!a[@"key"]||[a[@"key"] isEqual:continueKey])[self stopNext:nil];
+        reply(@YES,nil);return;
     }
     if([op isEqual:@"seriesForget"]){
         referenceImage=nil;referenceKey=nil;reply(@YES,nil);return;
@@ -117,7 +118,7 @@
             reply(nil,@"请先检测并选择已授权的安卓设备");return;
         }
         NSString *route=a[@"method"]?:@"window";
-        if(![@[@"adb",@"window",@"mouse"]containsObject:route]){reply(nil,@"请选择续盘方式");return;}
+        if(!validInputRoute(route)){reply(nil,@"请选择续盘方式");return;}
         NSString *error=[self inputError:route];
         if(error){reply(nil,error);return;}
         if(![self reservePanic]){reply(nil,@"紧急停止键被占用");return;}
@@ -137,14 +138,13 @@
                             [self stopNext:nil];reply(nil,@"无法确认安卓前台游戏窗口，续盘未开启");return;
                         }
                         self->seriesDevice=device;self->seriesFocus=focus;
-                        [self focusSource];
                         reply(self->continueKey,nil);
                     });
                 }
             });
             return;
         }
-        if([seriesRoute isEqual:@"mouse"])[self focusSource];
+        if(needsForeground(seriesRoute))[self focusSource];
         reply(continueKey,nil);return;
     }
     if(!continueKey||![continueKey isEqual:a[@"key"]]||paused){reply(nil,@"续盘已关闭");return;}
@@ -156,7 +156,7 @@
         lastProbeSequence=matchSequence=0;
         continueIndex=0;matchAt=0;nextCheck=CACurrentMediaTime()+1.2;activatedAt=0;awaitingGame=NO;
         continueKey=NSUUID.UUID.UUIDString;
-        continueBusy=NO;
+        continueBusy=seriesDelivering=NO;
         reply(continueKey,nil);return;
     }
     if(![op isEqual:@"seriesCheck"]){reply(nil,@"未知续盘操作");return;}
@@ -165,9 +165,8 @@
         // 匹配或换场时间可能很长。保留启用状态，但只有首次确认新棋局才能重置本轮的去重标记。
         reply(@{@"state":@"done"},nil);return;
     }
-    if(!seriesDevice&&!CGPreflightPostEventAccess()){
-        [self stopNext:@"事件投递权限已失效，请查看「权限检测」"];reply(nil,@"事件投递权限已失效");return;
-    }
+    NSString *inputProblem=[self inputError:seriesRoute];
+    if(inputProblem){[self stopNext:inputProblem];reply(nil,inputProblem);return;}
     if(!activatedAt)activatedAt=now;
     if(continueIndex&&now-activatedAt>30){
         awaitingGame=YES;matchAt=0;
@@ -176,8 +175,9 @@
     if(continueBusy||waitingFrame||inputInFlight||now<releasedAfter||now<nextCheck){
         reply(@{@"state":@"idle"},nil);return;
     }
-    const bool directed=[seriesRoute isEqual:@"window"];
-    if(!directed&&NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=mirrorPID){
+    const bool directed=isWindowRoute(seriesRoute);
+    const bool background=!needsForeground(seriesRoute);
+    if(!background&&NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=mirrorPID){
         matchAt=0;lastProbeSequence=0;reply(@{@"state":@"front"},nil);return;
     }
     CGRect rect=visibleBounds(mirrorID,mirrorPID);
@@ -193,6 +193,8 @@
     if(!checking&&lastProbeSequence==captureSequence&&lastProbeSequence){
         matchAt=0;reply(@{@"state":@"waiting"},nil);return;
     }
+    // 被动查找模板不占用点击通道。在查找期间若已经走棋，旧图的结果必须作废。
+    const NSUInteger beforePlay=inputSequence;
     continueBusy=YES;
     WindowFrameReply inspect=^(CGImageRef frame,double stamp){
         if(![self->continueKey isEqual:key]){reply(nil,@"连线状态变化，已取消");return;}
@@ -228,7 +230,7 @@
                 asyncMain(^{
                     if(![self->continueKey isEqual:key]){reply(nil,@"续盘已取消");return;}
                     self->continueBusy=NO;
-                    if(epoch!=self->version.load()||self->paused||!self->latest||CACurrentMediaTime()-stamp>.9){
+                    if(beforePlay!=self->inputSequence||epoch!=self->version.load()||self->paused||!self->latest||CACurrentMediaTime()-stamp>.9){
                         self->matchAt=0;reply(@{@"state":@"waiting"},nil);return;
                     }
                     self->lastProbeSequence=frameNumber;
@@ -246,31 +248,31 @@
                     }
                     if(time-self->matchAt<.32){reply(@{@"state":@"confirming",@"button":@(matched+1)},nil);return;}
                     CGPoint pt=CGPointMake(rect.origin.x+rect.size.width*hit.x,rect.origin.y+rect.size.height*hit.y);
-                    BOOL ok=CACurrentMediaTime()-stamp<.90&&(self->seriesDevice||CGPreflightPostEventAccess())&&self->stream&&!self->suspended&&
+                    BOOL ok=CACurrentMediaTime()-stamp<.90&&![self inputError:self->seriesRoute]&&self->stream&&!self->suspended&&
                         !CGRectIsEmpty(rect)&&CGRectEqualToRect(rect,visibleBounds(self->mirrorID,self->mirrorPID))&&
                         fabs(rect.size.width*ratio/rect.size.height-1)<.02&&
-                        (directed||(self->mirrorPID==NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier&&
+                        (background||(self->mirrorPID==NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier&&
                         insideSelectedWindow(pt,self->mirrorID)&& !NSEvent.pressedMouseButtons&&
                         !(NSEvent.modifierFlags&(NSEventModifierFlagControl|NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagShift))));
-                    if(!ok){self->matchAt=0;self->lastProbeSequence=0;reply(@{@"state":directed?@"suspended":@"front"},nil);return;}
+                    if(!ok){self->matchAt=0;self->lastProbeSequence=0;reply(@{@"state":background?@"suspended":@"front"},nil);return;}
                     // 在图像处理期间若用户已跳转至别的画面，再在最新帧上原位核对一次，不能使用旧坐标。
                     NSDictionary *button=self->continueSteps[matched];
                     if(self->latest!=(__bridge CGImageRef)snapshot&&!ContinueControl::stillMatches(button,self->latest,hit)){
                         self->matchAt=0;reply(@{@"state":@"waiting"},nil);return;
                     }
                     self->matchAt=0;
-                    self->continueBusy=YES;
+                    self->seriesDelivering=self->continueBusy=YES;
                     void (^doneClick)(BOOL)=^(BOOL sent){
                         if(![self->continueKey isEqual:key]){reply(nil,@"续盘已取消");return;}
-                        self->continueBusy=NO;
+                        self->seriesDelivering=self->continueBusy=NO;
                         if(!sent){
                             // 鼠标方式返回失败表示事件未创建，仍须重新匹配两帧。手机触控结果不明时不重发。
                             if(!self->seriesDevice){
                                 self->lastProbeSequence=0;self->nextCheck=CACurrentMediaTime()+.6;
                                 reply(@{@"state":@"confirming",@"button":@(matched+1)},nil);return;
                             }
-                            NSString *error=@"手机按钮或前台窗口未通过复核，已停止续盘";
-                            [self cancelMove:@"续盘点击失败，请核对窗口后重新开启走棋"];
+                            // 两个授权相互独立。手机侧结果不明时不得重发或注销另一个通道的走棋授权。
+                            NSString *error=@"未能确认手机上的按钮，续盘已停止";
                             [self stopNext:error];reply(nil,error);return;
                         }
                         [self holdMove];
@@ -286,7 +288,15 @@
                         reply(@{@"state":@"clicked",@"count":@(completed),@"button":@(matched+1),@"done":@(done),@"final":@(final)},nil);
                     };
                     if(self->seriesDevice)[self sendSeriesToPhone:button location:hit window:rect point:pt complete:doneClick];
-                    else doneClick(directed?postWindowClick(pt,self->mirrorID,self->mirrorPID,rect):postClick(pt));
+                    else if([self->seriesRoute isEqual:@"ax"]){
+                        // 只按下本次模板所命中的独立按钮，不对整块画布猜测点击。
+                        if(!pressSquare(pt,self->mirrorPID,MIN(rect.size.width,rect.size.height)*.7)){
+                            [self stopNext:@"该按钮不支持控件按下，请更换续盘方式"];
+                            reply(nil,@"该按钮不支持控件按下，请更换续盘方式");return;
+                        }
+                        doneClick(YES);
+                    }else if(directed)doneClick(postWindowClick(pt,self->mirrorID,self->mirrorPID,rect,[self->seriesRoute isEqual:@"window"]));
+                    else doneClick([self->seriesRoute isEqual:@"mouse"]&&postClick(pt));
                 });
             }
         });

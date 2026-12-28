@@ -362,7 +362,9 @@ test('工作台实钟 · 选子后短暂失联，恢复时只补终点，双步�
   f.feed()
   await waitFor(() => landed === 1)
   assert.equal(link.control.deliveryPhase.value, 'pair')
-  assert.equal(f.requests.find((a) => a.op === 'arm').method, 'window')
+  const armed = f.requests.find((a) => a.op === 'arm')
+  assert.equal(armed.method, 'window')
+  assert.equal(armed.sourceSession, 90)
   const pair = advance(advance(f.position(), 'h2e2'), 'h9g7')
   f.feed(pair)
   await waitFor(() => f.played.length === 1)
@@ -400,4 +402,45 @@ test('工作台实钟 · 完整报送且连续 51 帧原局面时停止主动取
   assert.equal(f.played[1].move, 'b0c2')
   assert(!c.waitingForChange.value)
   assert(c.armed.value)
+})
+
+test('查看帮助或日志、编辑参数草稿不会挡住两步连走与下一手', async (t) => {
+  const f = setup(t)
+  await f.connect()
+  const { link, s } = f.studio
+  await link.control.toggle()
+  s.modal = 'log'
+  await waitFor(() => f.played.length === 1)
+  s.modal = 'settings'
+  f.feed(advance(advance(f.position(), 'h2e2'), 'h9g7'))
+  s.modal = 'help'
+  await waitFor(() => f.played.length === 2)
+  assert(link.control.armed.value)
+  assert.equal(link.ui.bridged, 1)
+  assert.deepEqual(
+    f.played.map((v) => v.move),
+    ['h2e2', 'b0c2'],
+  )
+  s.modal = ''
+})
+
+test('重发在线、旧会话的告警和断开都不会打断当前手', async (t) => {
+  const f = setup(t)
+  await f.connect()
+  const { control, ui } = f.studio.link
+  await control.toggle()
+  window.onScanStatus({ state: 'live', label: '本地测试窗口', session: 90 })
+  window.onScanStatus({
+    state: 'warning',
+    message: '上一窗口延迟',
+    session: 85,
+  })
+  window.onScanStatus({ state: 'off', session: 89 })
+  assert.equal(ui.session, 90)
+  assert.equal(ui.phase, 'locked')
+  assert(control.armed.value)
+  await waitFor(() => f.played.length === 1)
+  assert.equal(f.played[0].move, 'h2e2')
+  window.onScanStatus({ state: 'off', session: 91 })
+  assert(!control.armed.value)
 })

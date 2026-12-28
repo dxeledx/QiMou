@@ -1,6 +1,6 @@
 import { scoreFor, labelScore } from '../scoreView.js'
 import { computed, reactive, watch, onMounted, onUnmounted } from 'vue'
-import { native, windows } from '../native'
+import { native } from '../native'
 import {
   initial,
   toFen,
@@ -129,7 +129,7 @@ export function useStudio() {
       autoCollectGames: true,
       blind: false,
     },
-    ...loadPrefs(windows),
+    ...loadPrefs(false),
   })
   if (!['jieqi', 'xiangqi'].includes(prefs.variant)) prefs.variant = 'jieqi'
   Object.assign(prefs, numericSettings(prefs))
@@ -187,9 +187,7 @@ export function useStudio() {
   const current = computed(() => s.doc.nodes[s.doc.cursor])
   const line = computed(() => lineOf(s.doc))
   const activePos = computed(() => s.editing || s.preview?.p || pos.value)
-  const book = computed(() =>
-    windows ? bookRows(pos.value, s.book) : sources.rows.value,
-  )
+  const book = computed(() => sources.rows.value)
   function commitBanks(next, title) {
     if (!saveValue('books-v3', next)) {
       notify('开局库容量不足，本次写入已取消', true)
@@ -275,7 +273,7 @@ export function useStudio() {
   }
   const engine = createEngine(native, prefs, {
     trace,
-    nativeClock: !windows,
+    nativeClock: true,
     threadLimit: () =>
       s.thermal === 'critical'
         ? 1
@@ -420,7 +418,7 @@ export function useStudio() {
   watch(
     prefs,
     () => {
-      if (!savePrefs(prefs, windows) && !s.prefError) {
+      if (!savePrefs(prefs, false) && !s.prefError) {
         s.prefError = true
         notify('偏好未能写入，当前会话仍可使用', true)
       }
@@ -630,10 +628,9 @@ export function useStudio() {
       return
     if (branch && !manual) return
     if (!force && !prefs.auto && !player && !decision) return
-    const ownOnly =
-      windows || link.control.armed.value
-        ? !prefs.analyzeOpponent
-        : prefs.myOnly
+    const ownOnly = link.control.armed.value
+      ? !prefs.analyzeOpponent
+      : prefs.myOnly
     if (!player && !decision && !manual && ownOnly && opponentTurn.value) {
       if (linked && e.phase === 'off') engine.wake(variant.value)
       return
@@ -650,7 +647,7 @@ export function useStudio() {
       !disposed
     if (player && prefs.book) {
       // 只有明确启用用库的本地电脑会等一次磁盘查询。云库、拆棋和外部托管不走此路径。
-      if (!windows && !extra.bookChecked && sources.disk.value) {
+      if (!extra.bookChecked && sources.disk.value) {
         s.analysisMode = '查询本机棋库'
         sources.readForPlayer().then(() => {
           if (ok() && playerAI() && shouldAuto())
@@ -658,9 +655,7 @@ export function useStudio() {
         })
         return
       }
-      const chosen = windows
-        ? book.value.find((b) => b.own && b.priority > 0)
-        : chooseOpening(book.value, prefs.bookPolicy)
+      const chosen = chooseOpening(book.value, prefs.bookPolicy)
       if (chosen) {
         aiTimer = setTimeout(() => {
           if (ok() && playerAI() && shouldAuto()) move(chosen.move, 'book')
@@ -668,34 +663,17 @@ export function useStudio() {
         return
       }
     }
-    const settings = windows
-      ? {
-          mode: prefs.mode,
-          depth: prefs.depth,
-          ms: prefs.ms,
-          pv: player ? 1 : prefs.pv,
-          role: decision ? 'move' : player ? 'ai' : 'read',
-        }
-      : decision
-        ? decisionPlan(p, prefs, s.roundPlan || link.ui.profileClock)
-        : player
-          ? playingPlan(
-              prefs,
-              s.playClock.active ? s.playClock[p.turn] * 1000 : Infinity,
-            )
-          : readPlan(prefs)
-    if (windows && (player || decision) && settings.mode === 'infinite')
-      settings.mode = 'time'
-    if (windows && settings.mode === 'depth')
-      settings.finishMs = depthLimitMs(prefs, decision)
-    else if (windows && decision) settings.finishMs = +settings.ms + 1000
-    if (windows && player && s.playClock.active)
-      settings.ms = Math.min(
-        settings.ms,
-        Math.max(100, (s.playClock[p.turn] * 1000) / 14),
-      )
+    const settings = decision
+      ? decisionPlan(p, prefs, s.roundPlan || link.ui.profileClock)
+      : player
+        ? playingPlan(
+            prefs,
+            s.playClock.active ? s.playClock[p.turn] * 1000 : Infinity,
+          )
+        : readPlan(prefs)
+
     Object.assign(settings, extra)
-    if (decision && !windows) settings.hand = sessionKey() + '|' + anchored()
+    if (decision) settings.hand = sessionKey() + '|' + anchored()
     s.analysisFilter = !!extra.only
     s.analysisMode = extra.only
       ? '限定搜索'
@@ -811,7 +789,6 @@ export function useStudio() {
   }
   function predictionAllowed() {
     return (
-      !windows &&
       prefs.background &&
       !s.lowPowerHold &&
       link.control.armed.value &&
@@ -1009,7 +986,7 @@ export function useStudio() {
       link.control.once.value
     )
       return
-    if (!windows && link.control.armed.value) {
+    if (link.control.armed.value) {
       if (autoHand())
         return notify('本手正在托管，可选择立即出招或关闭自动走棋')
       if (link.control.expectedMove()) return notify('正在等待投屏确认')
@@ -1047,9 +1024,8 @@ export function useStudio() {
       return
     if (
       e.role === 'move' &&
-      !windows &&
       link.control.armed.value &&
-      link.ui.route !== 'window'
+      ['mouse', 'ax'].includes(link.ui.route)
     )
       link.returnToSource()
     engine.finishNow()
@@ -1091,13 +1067,9 @@ export function useStudio() {
   function newDocument(doc, flipped = false, analyse = true) {
     quiesce()
     if (prefs.variant !== doc.variant) {
-      if (!windows) {
-        saveValue('timing:' + prefs.variant, timePlan(prefs))
-        Object.assign(
-          prefs,
-          timePlan(loadValue('timing:' + doc.variant, prefs)),
-        )
-      }
+      saveValue('timing:' + prefs.variant, timePlan(prefs))
+      Object.assign(prefs, timePlan(loadValue('timing:' + doc.variant, prefs)))
+
       saveValue('reader:' + prefs.variant, prefs.reader)
       prefs.reader = loadValue('reader:' + doc.variant, 'auto')
     }
@@ -1223,7 +1195,7 @@ export function useStudio() {
       return
     }
     if (s.compact) return
-    if (s.preview && !windows) {
+    if (s.preview) {
       const p = s.preview.p
       if (i === s.selected) {
         s.selected = -1
@@ -1649,7 +1621,7 @@ export function useStudio() {
     closeDialog()
   }
   function showVariation(pv, index = 1) {
-    if (!windows) return study.previewMoves(pv, index)
+    return study.previewMoves(pv, index)
     if (link.ui.mode || s.editing || s.review || s.training) return
     let p = pos.value,
       seq = []
@@ -1812,7 +1784,7 @@ export function useStudio() {
     const n = s.training?.old,
       backup = s.training?.backup
     s.training = null
-    if (!windows) s.tab = 'learn'
+    s.tab = 'learn'
     if (backup) {
       if (backup.own) s.own = backup.own
       s.doc = backup.doc
@@ -1879,7 +1851,7 @@ export function useStudio() {
       s.form = {
         format: 'ICCS',
         docId: s.doc.id,
-        public: !windows,
+        public: true,
         meta: {
           ...metadataOf(s.doc.meta),
           engine: s.doc.meta?.engine || model.value.short,
@@ -1905,7 +1877,7 @@ export function useStudio() {
   }
   function applySettings() {
     Object.assign(s.form, numericSettings(s.form, prefs))
-    if (windows) s.form.gap = Math.max(160, s.form.gap)
+
     const reader = prefs.reader !== s.form.reader || prefs.hz !== s.form.hz
     const nextModel = selectedModel(variant.value, s.form).id
     const autoChanged = prefs.auto !== s.form.auto
@@ -1918,16 +1890,16 @@ export function useStudio() {
       return notify('本手正在等待回读，确认后再改引擎或识别参数')
     if (reader && (link.control.armed.value || link.series.state.armed))
       return notify('先关闭外部操作，再调整识别方式或采样率')
-    if (!windows) {
-      Object.assign(s.form, timePlan(s.form))
-      s.form.aiMs = bound(s.form.aiMs, 100, 120000, 1000)
-      s.form.reviewMs = bound(s.form.reviewMs, 100, 60000, 450)
-    }
+
+    Object.assign(s.form, timePlan(s.form))
+    s.form.aiMs = bound(s.form.aiMs, 100, 120000, 1000)
+    s.form.reviewMs = bound(s.form.reviewMs, 100, 60000, 450)
+
     if (nextModel !== model.value.id) s.lastEngine = model.value.id
     for (const k of Object.keys(prefs))
       if (s.form[k] !== undefined) prefs[k] = s.form[k]
     closeDialog()
-    if (!windows) saveValue('timing:' + variant.value, timePlan(prefs))
+    saveValue('timing:' + variant.value, timePlan(prefs))
     if (reader) link.syncReader()
     if (!prefs.auto) link.control.off('自动分析已关闭')
     if (restart) {
@@ -1938,11 +1910,7 @@ export function useStudio() {
         engine.wake(variant.value)
     }
     // 显示、时间模板和后台偏好只影响下一手，切页与修改字号不会重置计时。
-    if (
-      (windows || restart || reader || autoChanged) &&
-      !s.editing &&
-      !s.training
-    )
+    if ((restart || reader || autoChanged) && !s.editing && !s.training)
       refresh()
     else if (e.role === 'move' && e.phase === 'thinking')
       notify('当前手保持原用时，新的方案从下手生效')
@@ -2121,7 +2089,7 @@ export function useStudio() {
   const perspective = computed(() => ({
     ai: s.ai,
     linkedSide: link.control.side.value,
-    flipped: windows ? s.flipped : s.own === 'black',
+    flipped: s.own === 'black',
   }))
   const mySide = computed(() => ownSideFor(perspective.value))
   const lab = useLab({
@@ -2159,9 +2127,7 @@ export function useStudio() {
   const skippedOpponent = computed(
     () =>
       opponentTurn.value &&
-      (windows || link.control.armed.value
-        ? !prefs.analyzeOpponent
-        : prefs.myOnly) &&
+      (link.control.armed.value ? !prefs.analyzeOpponent : prefs.myOnly) &&
       prefs.auto &&
       !e.pv.length &&
       !e.best,
@@ -2169,7 +2135,7 @@ export function useStudio() {
   watch(
     () => link.control.armed.value,
     (on, was) => {
-      if (on || !was || disposed || windows) return
+      if (on || !was || disposed) return
       engine.clearHand()
       // 手动关闭、权限失效与急停必须撤销已经排队的执行结果。
       if (branch || ['move', 'forecast'].includes(e.role)) {
@@ -2208,13 +2174,7 @@ export function useStudio() {
   watch(
     () => current.value,
     (node) => {
-      if (
-        windows ||
-        !node?.move ||
-        prefs.announce === 'off' ||
-        s.training ||
-        s.review
-      )
+      if (!node?.move || prefs.announce === 'off' || s.training || s.review)
         return
       const who = opp(pos.value.turn)
       if (
@@ -2242,39 +2202,7 @@ export function useStudio() {
       editorAction(e.shiftKey ? 'redo' : 'undo')
       return
     }
-    if (
-      windows &&
-      e.ctrlKey &&
-      !e.altKey &&
-      !e.repeat &&
-      !s.modal &&
-      !s.pending &&
-      !e.target.closest?.('input,textarea,select,[contenteditable]')
-    ) {
-      const key = e.key.toLowerCase()
-      const actions = {
-        n: menu[0],
-        u: menu[1],
-        s: menu[2],
-        e: edit,
-        f: menu[4],
-        k: toggleSearch,
-        ',': menu[6],
-        l: () => link.action('pick'),
-        o: () => link.action('photo'),
-        i: () => link.action('clip'),
-        '.': link.stop,
-      }
-      const fn = e.shiftKey ? key === 'm' && compact : actions[key]
-      if (
-        fn &&
-        (!s.compact || [compact, link.stop, menu[4], toggleSearch].includes(fn))
-      ) {
-        e.preventDefault()
-        fn()
-        return
-      }
-    }
+
     if (e.key === 'Escape') {
       if (s.pending) s.pending = null
       else if (s.modal) closeDialog()
@@ -2287,7 +2215,7 @@ export function useStudio() {
       }
       return
     }
-    if (s.compact || (!windows && !prefs.keyboard)) return
+    if (s.compact || !prefs.keyboard) return
     if (
       e.target.closest?.('input,textarea,select,[contenteditable]') ||
       s.modal ||
@@ -2402,7 +2330,6 @@ export function useStudio() {
     refresh()
   }
   function legacy() {
-    if (windows) return
     persist()
     engine.close()
     link.stop()
@@ -2414,12 +2341,12 @@ export function useStudio() {
   }
   onMounted(() => {
     window.onStudioEngine = engine.receive
-    if (!windows) {
-      window.onThermal = thermal
-      native('thermal')
-        .then(thermal)
-        .catch(() => {})
-    }
+
+    window.onThermal = thermal
+    native('thermal')
+      .then(thermal)
+      .catch(() => {})
+
     window.onStudyAction = (index) => {
       if (
         s.modal ||
@@ -2428,7 +2355,6 @@ export function useStudio() {
       )
         return
       if (
-        !windows &&
         typeof document !== 'undefined' &&
         document.activeElement?.closest?.(
           'input,textarea,select,[contenteditable]',

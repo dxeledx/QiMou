@@ -50,7 +50,11 @@ typedef void (^Reply)(id,NSString *);
     double lastSignal,signalCheck,lastCapture;
     BOOL suspended;
     NSUInteger silentRefreshes;
-    BOOL waitingForVisible;
+    BOOL waitingForVisible,wasHidden,restoringFilter;
+    BOOL repairing,parkedStream,wasFront;
+    CGRect parkedBounds;
+    NSUInteger refreshFailures;
+    double lastFilterRefresh;
     NSPipe *pipeIn,*pipeOut;
     NSMutableData *pending;
     SCStream *stream;
@@ -94,7 +98,8 @@ typedef void (^Reply)(id,NSString *);
     NSString *inputInFlight;
     double releasedAfter;
     double nextCheck,matchAt,activatedAt;
-    BOOL continueBusy,awaitingGame;
+    BOOL continueBusy,seriesDelivering,awaitingGame;
+    NSUInteger inputSequence;
     NSUInteger continuedCount,continueLimit,matchIndex;
     double continueDelay;
     CGPoint matchedPoint,lastSeriesClick;
@@ -110,7 +115,7 @@ typedef void (^Reply)(id,NSString *);
     NSDictionary *verifiedFrame;
     CGRect verifiedBounds;
     double verifiedTime;
-    BOOL acceptingBest,moveHeld;
+    BOOL acceptingBest,moveHeld,studioControl;
     dispatch_queue_t sampleQueue;
     NSMutableArray *sampleFrames,*recentSamples;
     NSUInteger sampleIndex,sampleCount,sampleEpoch;
@@ -273,13 +278,15 @@ typedef void (^Reply)(id,NSString *);
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     [SCContentSharingPicker.sharedPicker addObserver:self];
-    timer=[NSTimer scheduledTimerWithTimeInterval:.083 target:self selector:@selector(scan) userInfo:nil repeats:YES];
+    // 菜单跟踪或拖动本机窗口时也维持原共享窗口的取帧，避免漏掉两次点击之间的变化。
+    timer=[NSTimer timerWithTimeInterval:.083 target:self selector:@selector(scan) userInfo:nil repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
 }
 // 小屏幕投屏时把分析窗口移至共享目标的一侧。只调整本窗口，不更改被共享应用的大小、焦点和层级。
 -(BOOL)setCompactBoard:(BOOL)on {
     if(compactWindow==on)return YES;
     if(window.styleMask&NSWindowStyleMaskFullScreen)return NO;
-    if(!inputInFlight&&!currentHand)[self holdMove];
+    // 切换的是棋眸自身布局。由前端已有的暂停/恢复事务管理本手，不能在宿主额外冻结授权。
     if(on){
         desktopFrame=window.frame;
         [window setFrameAutosaveName:@""];
@@ -317,6 +324,8 @@ typedef void (^Reply)(id,NSString *);
     [cloudTask cancel];
     [firstSeat killEngine];[secondSeat killEngine];
     [timer invalidate];[self endScan:nil];[self killEngine];
+    // 推理队列只异步返回主线程。退出前等待最后一次模型调用结束，避免与推理库的析构并发。
+    if(inference)dispatch_sync(inference,^{self->detector.reset();});
     [SCContentSharingPicker.sharedPicker removeObserver:self];
 }
 -(void)webView:(WKWebView*)v decidePolicyForNavigationAction:(WKNavigationAction *)nav decisionHandler:(void (^)(WKNavigationActionPolicy))done {
@@ -344,7 +353,7 @@ typedef void (^Reply)(id,NSString *);
 -(void)invalidateEngineMove {
     [self forgetSearch];
     // 工作台可以在原窗口上重启引擎。只废弃旧搜索的凭据，保留热键和已发送局面的去重记录。
-    if(engineSession||!engine){
+    if(studioControl||engineSession||!engine){
         ++inputEpoch;verifiedKey=nil;verifiedFrame=nil;
     }else [self cancelMove:@"引擎已退出"];
     lastBest=nil;lastFen=nil;acceptingBest=NO;
@@ -427,7 +436,7 @@ typedef void (^Reply)(id,NSString *);
     asyncMain(^{[self status:@"warning" message:err.localizedDescription];});
 }
 -(void)endScan:(id)sender {
-    ++streamRepair;selectedFilter=nil;observedRect=CGRectZero;streamAttempts=0;waitingForVisible=NO;
+    ++streamRepair;selectedFilter=nil;observedRect=CGRectZero;streamAttempts=0;waitingForVisible=repairing=parkedStream=NO;
     [self resetSamples];
     [self cancelMove:@"共享结束"];[self stopNext:@"共享结束"];referenceImage=nil;referenceKey=nil;
     ++version;
@@ -463,7 +472,8 @@ typedef void (^Reply)(id,NSString *);
         }
     }
     ++streamRepair;streamAttempts=silentRefreshes=0;geometryEpoch=0;observedRect=CGRectZero;selectedFilter=filter;
-    waitingForVisible=NO;
+    waitingForVisible=wasHidden=restoringFilter=repairing=parkedStream=NO;
+    refreshFailures=0;lastFilterRefresh=0;
     NSSize size=filter.contentRect.size;
     double scale=MIN(MAX(1.,filter.pointPixelScale),1800./MAX(1.,MAX(size.width,size.height)));
     SCStreamConfiguration *cfg=[SCStreamConfiguration new];
@@ -498,6 +508,8 @@ typedef void (^Reply)(id,NSString *);
         [self endScan:nil];
         [self status:@"warning" message:@"共享已结束，请重新选择窗口"];return;
     }
+    // 始终优先尊重系统的结束共享通知。重建期间不消费旧流的排队像素。
+    if(repairing)return;
     if(status==SCFrameStatusBlank || status==SCFrameStatusSuspended){
         if(suspended)return;
         suspended=YES;
@@ -514,6 +526,9 @@ typedef void (^Reply)(id,NSString *);
     CGImageRef image=[ci createCGImage:src fromRect:src.extent];
     if(!image)return;
     if(latest)CGImageRelease(latest);
+    // 遮挡或最小化解除后第一帧不能命中旧的整盘缓存，否则会一直停在「等待新帧」。
+    if(suspended||refreshFailures)forceScan=YES;
+    refreshFailures=0;
     latest=image;changed=YES;repeats=0;suspended=NO;streamAttempts=0;silentRefreshes=0;
     ++captureSequence;
     lastCapture=CACurrentMediaTime();
@@ -551,17 +566,22 @@ typedef void (^Reply)(id,NSString *);
         [self->stream updateConfiguration:self->mirrorConfig completionHandler:nil];
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,850*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-        if(serial==self->frameRequest)[self finishWindowFrame:NULL time:0];
+        if(serial==self->frameRequest&&self->waitingFrame){
+            ++self->refreshFailures;
+            [self finishWindowFrame:NULL time:0];
+        }
     });
 }
 -(void)pauseInputForSignal {
     ++inputEpoch;++seriesEpoch;
     verifiedKey=nil;verifiedFrame=nil;
     matchAt=0;lastProbeSequence=matchSequence=0;
-    if(!engineSession&&armedKey)[self cancelMove:@"投屏暂时不可用"];
+    forceScan=YES;
+    if(armedKey)inputBlocker=@"window";
+    if(!studioControl&&!engineSession&&armedKey)[self cancelMove:@"投屏暂时不可用"];
 }
 -(void)retryScan {
-    if(!stream || paused || !latest || waitingFrame || inputInFlight || continueBusy ||
+    if(!stream || paused || !latest || waitingFrame || inputInFlight || seriesDelivering ||
        (matchAt&&CACurrentMediaTime()-matchAt<2.5))return;
     int token=version.load();
     [self nextWindowFrame:^(CGImageRef image,double time){
@@ -620,6 +640,10 @@ typedef void (^Reply)(id,NSString *);
                     NSMutableDictionary *packet=[[self registerSample:frame image:image] mutableCopy];
                     packet[@"sequence"]=@(frameID);packet[@"session"]=@(self->sourceSession);
                     packet[@"cached"]=@(reused);
+                    if(live&&!reused){
+                        NSString *selection=[self selectedHandInFrame:image result:frame time:sampleTime];
+                        if(selection)packet[@"selectedHand"]=selection;
+                    }
                     packet[@"geometry"]=@(self->geometryEpoch);
                     packet[@"window"]=@(self->mirrorID);
                     if(cleared&&[ended isEqual:self->continueKey]&&self->awaitingGame)packet[@"seriesClear"]=@YES;
@@ -764,6 +788,7 @@ typedef void (^Reply)(id,NSString *);
         });
         return;
     }
+    if([op isEqual:@"changeInput"]){[self changeInput:a reply:reply];return;}
     if([op isEqual:@"arm"]){[self arm:a reply:reply];return;}
     if([op isEqual:@"holdMove"]||[op isEqual:@"resumeMove"]){
         [self changeRound:op options:a reply:reply];return;
