@@ -650,16 +650,25 @@ def main(test=None):
 
     window.events.before_show += configure
     window.events.closed += host.close
+    page_loaded = threading.Event()
+    window.events.loaded += page_loaded.set
+
     def power_state():
         while not host.closed.wait(10):
             value = desk_services.power()
-            if value != host.power_state:
+            if value != host.power_state and page_loaded.is_set():
                 host.power_state = value
                 host.emit("onThermal", value)
     background(power_state)
     background(host.loop)
     background(host.moves.hotkey, host.closed)
-    webview.start(test, (host,) if test else None, gui="edgechromium",
+    # WebView2 首次创建用户资料有时晚于测试线程启动。等到实际加载事件后再访问 DOM。
+    def when_loaded():
+        if not page_loaded.wait(60):
+            window.destroy()
+            raise RuntimeError("WebView2 页面加载超时")
+        test(host)
+    webview.start(when_loaded if test else None, gui="edgechromium",
                   private_mode=False, storage_path=str(HOME / "WebView2"))
 
 
