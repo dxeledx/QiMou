@@ -210,7 +210,12 @@ class InputTests(unittest.TestCase):
                 received(4)
                 req.update(hand=sent["hand"])
                 time.sleep(1.28)
-                self.assertFalse(replay(ctl,req,board(80))["permit"])
+                # 模拟首轮取到的全是遮挡帧。超过旧的 12 秒时限后，仍只允许原手接受新证据。
+                for _ in range(5):
+                    self.assertFalse(replay(ctl,req,board(80))["permit"])
+                ctl.hand["start"] -= 12
+                ctl.hand["paired"] -= 12
+                self.assertEqual(len(events),4)
                 for i in range(3):
                     if i:
                         time.sleep(.45)
@@ -222,6 +227,7 @@ class InputTests(unittest.TestCase):
                     self.assertTrue(ctl.recover("landHand",target,req,None)["landed"])
                     self.assertFalse(ctl.recover("landHand",target,req,None).get("landed"))
                 received(8)
+                print("Late receipt: five rejected reads, one retry, no duplicate",method,flush=True)
                 self.assertEqual([(x,y) for _,_,x,y in events],[(11,456)]*2+[(411,6)]*2+[(11,456)]*2+[(411,6)]*2)
                 series=ctl.series
                 marker=evidence.mark(dialog(),dict(x=.5,y=.5))

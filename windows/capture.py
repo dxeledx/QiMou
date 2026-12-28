@@ -377,7 +377,7 @@ class Moves:
                     flipped=data["flipped"], move=self.best, fen=self.fen, epoch=self.epoch,
                     baseline=proof[4] if len(proof)>4 else None, checks=0, votes=0,
                     source=True, observed=False, permit=None, done=False, task=data.get("task"),
-                    audit=False, extent=extent, controls=controls, route=route)
+                    audit=False, extent=extent, controls=controls, route=route, origin_frame=frame)
         self.serial += 1
         click(target, route, pair[0], extent, valid, controls[0])
         # 调用完成时急停或换窗可能已撤销原凭据，不能覆盖新局的手次。
@@ -413,7 +413,7 @@ class Moves:
             self.emit("onMoveReady", dict(key=self.key))
         h = self.hand
         if (h and not h["source"] and not h["observed"] and not h["done"] and
-                h["paired"]+.60 < stamp < h["start"]+10 and self.epoch == h["epoch"]
+                h["paired"]+.60 < stamp < h["start"]+19.5 and self.epoch == h["epoch"]
                 and evidence.selected(h["baseline"], evidence.tiles(image, frame), h["origin"], frame)):
             h["observed"] = True
             frame["selectedHand"] = h["id"]
@@ -434,7 +434,7 @@ class Moves:
         try:
             def valid():
                 if (not self.owns(h, data) or h["done"] or self.epoch != h["epoch"] or
-                        not (h["source"] or h["observed"] or h["audit"]) or time.monotonic()-h["start"] > 12
+                        not (h["source"] or h["observed"] or h["audit"]) or time.monotonic()-h["start"] > 22
                         or self.series.pending and time.monotonic()-self.series.pending[1] < 2.5):
                     raise ValueError("本手不可补点")
                 self.check(target, data)
@@ -442,7 +442,7 @@ class Moves:
             valid()
             start = time.monotonic()
             if op == "reviewHand":
-                if h["checks"] >= 5:
+                if h["checks"] >= 9:
                     return dict(retired=True)
                 h["checks"] += 1
                 h["permit"] = None
@@ -450,6 +450,9 @@ class Moves:
                 frame = scan(image)
                 valid()
                 sample = evidence.tiles(image, frame)
+                # 新帧先独立定位。仅当几何一致，才沿原栅格采样，排除网格抖动造成的假变化。
+                if (image.size == h["extent"] and evidence.aligned(h["baseline"], sample)):
+                    sample = evidence.tiles(image, h["origin_frame"])
                 fresh = time.monotonic()-start < .85 and image.size == h["extent"]
                 yes = fresh and evidence.selected(h["baseline"], sample, h["origin"], frame)
                 if yes:
@@ -474,7 +477,7 @@ class Moves:
                 return dict(landed=False)
             frame = h["frame"]
             image = grab(target)
-            latest = evidence.tiles(image, frame)
+            latest = evidence.tiles(image, h["origin_frame"])
             repeat = h["repeat"]
             ok = (not h["observed"] and evidence.unchanged(h["baseline"], latest, h["origin"], h["dest"], frame)
                   if repeat else evidence.selected(h["baseline"], latest, h["origin"], frame))
@@ -490,13 +493,13 @@ class Moves:
                 return dict(retired=True)
             # 在第一次投递前销毁凭据。即使落点阶段异常也不允许重复选子。
             valid()
-            h.update(permit=None, checks=5)
+            h.update(permit=None, checks=9)
             self.serial += 1
             if repeat:
                 click(target, route, pair[0], h["size"], valid, hits[0], dwell=.078)
                 time.sleep(.31)
                 valid()
-                current = evidence.tiles(grab(target), frame)
+                current = evidence.tiles(grab(target), h["origin_frame"])
                 if time.monotonic()-start > 1.1 or evidence.disturbed(h["baseline"], current, h["origin"], h["dest"]):
                     h["done"] = True
                     return dict(retired=True)

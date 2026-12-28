@@ -114,8 +114,12 @@ _core = _radius < 144
 _ring = (_radius >= 144) & (_radius <= 400)
 
 
+def aligned(before, after):
+    return before is not None and after is not None and np.abs(before[0]-after[0]).max() <= .018
+
+
 def changes(before, after):
-    if before is None or after is None or np.abs(before[0]-after[0]).max() > .018:
+    if not aligned(before, after):
         return None
     return np.abs(after[1]-before[1]).sum(axis=-1) >= 122
 

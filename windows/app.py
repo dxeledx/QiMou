@@ -260,7 +260,7 @@ class Host:
             self.emit(name, packet)
 
     def control_status(self):
-        return dict(post=self.moves.ready, accessibility=self.moves.ready, version="3.4.0",
+        return dict(post=self.moves.ready, accessibility=self.moves.ready, version="3.4.1",
                     path=str(VENDOR), connected=bool(self.target))
 
     def change(self, target=None, image=None, label=""):
@@ -543,6 +543,9 @@ class Host:
         elif op == "end":
             self.change()
         elif op in ("pause", "region", "retry"):
+            if op == "retry" and data.get("stalled") and (
+                    self.paused or not self.target or not self.moves.key or data.get("session") != self.source_id):
+                return False
             if op != "retry":
                 if (op == "pause" and data.get("temporary") and self.moves.key
                         and data.get("session") == self.source_id):
